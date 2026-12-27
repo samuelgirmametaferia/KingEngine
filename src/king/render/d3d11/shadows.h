@@ -97,7 +97,8 @@ public:
         uint32_t instanceStride,
         const Mat4x4 cascadeViewProj[kMaxCascades],
         uint32_t cascadeCount,
-        bool debugReadbackOnce);
+        bool debugReadbackOnce,
+        uint32_t keep = 0); // bit per cascade whose map from an earlier frame still serves
 
     ID3D11ShaderResourceView* ShadowSRV() const { return mShadowSRV; }
     // Point comparison sampler: required when doing manual multi-tap PCF in shader.

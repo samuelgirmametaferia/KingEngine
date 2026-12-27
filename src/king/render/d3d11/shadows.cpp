@@ -460,9 +460,12 @@ bool ShadowsD3D11::ComputeCascades(
         {
             const float r = settings.radius[c];
             const float texel = 2.0f * r / shadowSize;
-            const float cx = std::floor(XMVectorGetX(at) / texel) * texel;
-            const float cy = std::floor(XMVectorGetY(at) / texel) * texel;
-            const float cz = XMVectorGetZ(at);
+            // The wider ones move in larger jumps (still whole texels), so their
+            // maps stay good for many frames of walking.
+            const float step = c == 0 ? texel : texel * 48.0f;
+            const float cx = std::floor(XMVectorGetX(at) / step) * step;
+            const float cy = std::floor(XMVectorGetY(at) / step) * step;
+            const float cz = std::floor(XMVectorGetZ(at) / 4.0f) * 4.0f;
             outCascadeViewProj[c] = storeMat(lv * XMMatrixOrthographicOffCenterLH(cx - r, cx + r, cy - r, cy + r, cz - kTowardSun, cz + largest));
             mCascadeInfo[c] = texel;
         }
@@ -591,7 +594,8 @@ void ShadowsD3D11::Render(
     uint32_t instanceStride,
     const Mat4x4 cascadeViewProj[kMaxCascades],
     uint32_t cascadeCount,
-    bool debugReadbackOnce)
+    bool debugReadbackOnce,
+    uint32_t keep)
 {
     ID3D11DeviceContext* ctx = device.Context();
     if (!ctx || !mShadowDSV[0] || !mShadowRS || !mVSShadow || !instanceVB || !inputLayout)
@@ -629,7 +633,7 @@ void ShadowsD3D11::Render(
 
     auto RecordCascade = [&](ID3D11DeviceContext* dc, uint32_t c)
     {
-        if (!dc)
+        if (!dc || (keep & (1u << c)) != 0)
             return;
 
         dc->ClearState();
@@ -662,6 +666,8 @@ void ShadowsD3D11::Render(
         for (uint32_t c = 0; c < cascades; ++c)
         {
             ID3D11DeviceContext* dc = (ctxCount > 0) ? mDeferredContexts[c % ctxCount] : nullptr;
+            if ((keep & (1u << c)) != 0)
+                continue;
             if (!dc)
             {
                 // Fallback: execute directly on the immediate context.
