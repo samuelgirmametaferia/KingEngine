@@ -60,6 +60,7 @@ struct CinematicSettings
     bool autoExposure = true;
     bool antiAliasing = true;
     bool grass = true;
+    bool lensFlare = true;
     const GrassField* grassField = nullptr;
 
     const SkyProbe* sky = nullptr;

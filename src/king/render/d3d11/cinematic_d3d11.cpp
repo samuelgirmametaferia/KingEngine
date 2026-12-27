@@ -146,7 +146,7 @@ bool CinematicD3D11::Initialize(RenderDeviceD3D11& device, king::ShaderCache& ca
 void CinematicD3D11::Shutdown()
 {
     for (Target* t : { &mScene, &mDepth, &mMirror, &mMirrorDepth, &mAo, &mAoBlur, &mVolume, &mComposite, &mHistory[0], &mHistory[1],
-                       &mLuminance, &mAdapted[0], &mAdapted[1], &mSkyMap })
+                       &mLuminance, &mAdapted[0], &mAdapted[1], &mSkyMap, &mSunSeen })
         t->Release();
     for (Target& t : mBloom)
         t.Release();
@@ -242,7 +242,8 @@ bool CinematicD3D11::EnsureTargets(RenderDeviceD3D11& device, const CinematicSet
               Create(d, mAoBlur, w / 2, h / 2, DXGI_FORMAT_R16G16_FLOAT) && Create(d, mVolume, w / part, h / part, hdr) &&
               Create(d, mComposite, w, h, hdr) && Create(d, mHistory[0], w, h, hdr) && Create(d, mHistory[1], w, h, hdr) &&
               Create(d, mLuminance, 64, 36, DXGI_FORMAT_R16_FLOAT) && Create(d, mAdapted[0], 1, 1, DXGI_FORMAT_R16_FLOAT) &&
-              Create(d, mAdapted[1], 1, 1, DXGI_FORMAT_R16_FLOAT);
+              Create(d, mAdapted[1], 1, 1, DXGI_FORMAT_R16_FLOAT) &&
+              Create(d, mSunSeen, 1, 1, DXGI_FORMAT_R16_FLOAT);
     for (int i = 0; i < kBloomLevels && ok; ++i)
         ok = Create(d, mBloom[i], w >> (i + 1), h >> (i + 1), hdr);
     return ok;
@@ -568,6 +569,13 @@ void CinematicD3D11::Render(RenderDeviceD3D11& device, const CinematicSettings& 
         image = &mHistory[now];
     }
 
+    const bool flare = s.lensFlare && !low && !frame.debugView;
+    if (flare)
+    {
+        ctx->PSSetShaderResources(13, 1, &mDepth.srv);
+        Pass(ctx, "PSSunVisibility", mSunSeen);
+    }
+
     if (s.bloom)
     {
         const int levels = low ? 4 : kBloomLevels;
@@ -589,7 +597,8 @@ void CinematicD3D11::Render(RenderDeviceD3D11& device, const CinematicSettings& 
     if (final && device.RTV())
     {
         mFullscreen.Begin(ctx, device.RTV(), device.Viewport());
-        SetPass(ctx, 1.0f / w, 1.0f / h, s.targetLuminance, frame.debugView ? 1.0f : 0.0f);
+        SetPass(ctx, flare ? 1.0f : 0.0f, 0.0f, s.targetLuminance, frame.debugView ? 1.0f : 0.0f);
+        ctx->PSSetShaderResources(11, 1, &mSunSeen.srv);
         ctx->PSSetShaderResources(14, 1, &image->srv);
         ctx->PSSetShaderResources(15, 1, &mBloom[0].srv);
         ctx->PSSetShaderResources(9, 1, &mAdapted[now].srv);

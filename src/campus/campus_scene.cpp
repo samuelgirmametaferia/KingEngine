@@ -72,6 +72,7 @@ const Effect kEffects[] = {
     { "exposure", "Auto exposure", &CinematicSettings::autoExposure },
     { "taa", "Anti-aliasing", &CinematicSettings::antiAliasing },
     { "grass", "Grass", &CinematicSettings::grass },
+    { "flare", "Lens flare", &CinematicSettings::lensFlare },
 };
 
 class CampusScene final : public DemoScene
@@ -331,7 +332,7 @@ private:
         s.starBrightness = Smooth(-7.0f, -16.0f, elevation);
         s.exposure = day * 0.88f + golden * 0.95f + night * (1.55f + 0.20f * blue);
         s.targetLuminance = day * 0.22f + golden * 0.17f + night * (0.045f + 0.03f * blue);
-        s.fogDensity = day * 0.00045f + golden * 0.0019f + night * 0.00008f;
+        s.fogDensity = day * 0.0009f + golden * 0.0022f + night * 0.00012f;
         s.bloomStrength = 0.045f + 0.035f * night;
         s.bloomThreshold = 1.25f;
 

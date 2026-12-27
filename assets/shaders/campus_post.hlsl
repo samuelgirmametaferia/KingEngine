@@ -78,6 +78,7 @@ Texture2D<float4> gDepthMap : register(t13);
 Texture2D<float4> gInput : register(t14);
 Texture2D<float4> gSecond : register(t15);
 Texture2D<float4> gThird : register(t9);
+Texture2D<float4> gSunSeen : register(t11);
 SamplerComparisonState gShadowSampler : register(s1);
 SamplerState gPointSampler : register(s2);
 SamplerState gLinearSampler : register(s7);
@@ -217,7 +218,8 @@ float4 PSVolume(FSOut i) : SV_TARGET
             lit += SunVisibility(q) * exp(-max(q.y, 0.0f) * 0.07f) * stride;
             t += stride;
         }
-        sum = gKeyRgb.rgb * (lit * gKeyRgb.w * phase);
+        // Seen from high up the haze lies below, so the shafts fade out with height.
+        sum = gKeyRgb.rgb * (lit * gKeyRgb.w * phase * smoothstep(45.0f, 12.0f, gEye.y));
     }
 
     int lamps = (int)gPost.w;
@@ -235,9 +237,79 @@ float4 PSVolume(FSOut i) : SV_TARGET
         if (t1 <= t0) continue;
         float integral = (atan((t1 - along) / h) - atan((t0 - along) / h)) / h;
         float window = 1.0f - h2 / (range * range);
-        sum += gLampRgb[k].rgb * (integral * window * window);
+        sum += gLampRgb[k].rgb * (integral * window * window * 1.3f);
+
+        // The lantern throws most of its light down: a soft cone under each lamp.
+        const float reach = 4.5f;
+        if (h2 >= reach * reach) continue;
+        float width = sqrt(reach * reach - h2);
+        float a = max(along - width, 0.0f);
+        float stride = (min(along + width, dist) - a) / 8.0f;
+        if (stride <= 0.0f) continue;
+        float cone = 0.0f;
+        float s = a + stride * Jitter(i.pos.xy);
+        for (int n = 0; n < 8; ++n)
+        {
+            float3 v = gEye.xyz + dir * s - gLampPos[k].xyz;
+            float d2 = dot(v, v);
+            float down = -v.y / sqrt(d2 + 0.0001f);
+            cone += smoothstep(0.62f, 0.86f, down) * saturate(1.0f - d2 / (reach * reach)) / (0.6f + d2 * 0.35f);
+            s += stride;
+        }
+        sum += gLampRgb[k].rgb * (cone * stride * 4.5f);
     }
     return float4(sum, dist);
+}
+
+// ---- lens flare --------------------------------------------------------------
+// Screen position of the sun; z is 1 when it is in front of the camera and up.
+static float3 SunOnScreen()
+{
+    float4 clip = mul(float4(gSun.xyz, 0.0f), gCurViewProj);
+    float ahead = clip.w > 0.01f && gSun.y > 0.0f ? 1.0f : 0.0f;
+    float2 ndc = clip.xy / max(clip.w, 0.01f);
+    return float3(ndc.x * 0.5f + 0.5f, 0.5f - ndc.y * 0.5f, ahead);
+}
+
+// How much of the sun's disc is clear sky: written to one texel.
+float4 PSSunVisibility(FSOut i) : SV_TARGET
+{
+    float3 sun = SunOnScreen();
+    float seen = 0.0f;
+    for (int k = 0; k < 24; ++k)
+    {
+        float r = sqrt(((float)k + 0.5f) / 24.0f) * 0.012f;
+        float a = (float)k * 2.399963f;
+        float2 uv = sun.xy + float2(cos(a) * r * gScreen.y / gScreen.x, sin(a) * r);
+        if (uv.x > 0.0f && uv.x < 1.0f && uv.y > 0.0f && uv.y < 1.0f && DepthAt(uv) > 0.99995f) seen += 1.0f;
+    }
+    // Fade as the sun leaves the frame.
+    float2 off = max(abs(sun.xy - 0.5f) - 0.5f, float2(0.0f, 0.0f));
+    return float4((seen / 24.0f) * sun.z * saturate(1.0f - length(off) * 12.0f), 0.0f, 0.0f, 1.0f);
+}
+
+static float3 LensFlare(float2 uv, float visible)
+{
+    float3 sun = SunOnScreen();
+    float2 aspect = float2(gScreen.x * gScreen.w, 1.0f);
+    float2 d = (uv - sun.xy) * aspect;
+    float r = length(d);
+    // Glare, a thin horizontal streak and six faint blades from the aperture.
+    float glow = 0.55f * exp(-r * 22.0f) + 0.10f * exp(-r * 5.0f);
+    float streak = 0.38f * exp(-abs(d.y) * 220.0f) * exp(-abs(d.x) * 3.0f);
+    float blades = 0.2f * pow(abs(cos(atan2(d.y, d.x) * 3.0f + 0.3f)), 60.0f) * exp(-r * 9.0f);
+    float3 c = float3(1.0f, 0.86f, 0.66f) * (glow + streak + blades);
+    // Ghosts from reflections inside the lens, strung through the centre.
+    float2 axis = float2(0.5f, 0.5f) - sun.xy;
+    for (int k = 0; k < 5; ++k)
+    {
+        float along = k == 0 ? 0.55f : (k == 1 ? 0.85f : (k == 2 ? 1.3f : (k == 3 ? 1.65f : 2.0f)));
+        float size = k == 0 ? 0.022f : (k == 1 ? 0.012f : (k == 2 ? 0.045f : (k == 3 ? 0.028f : 0.085f)));
+        float3 tint = k % 2 == 0 ? float3(0.35f, 0.75f, 0.55f) : float3(0.55f, 0.45f, 0.90f);
+        float q = length((uv - (sun.xy + axis * along)) * aspect) / size;
+        c += tint * ((smoothstep(1.0f, 0.75f, q) * 0.045f) + exp(-(q - 0.92f) * (q - 0.92f) * 90.0f) * 0.035f);
+    }
+    return c * visible;
 }
 
 float4 PSComposite(FSOut i) : SV_TARGET
@@ -398,6 +470,12 @@ float4 PSFinal(FSOut i) : SV_TARGET
     if (gToggles2.w > 0.0f) bloom = gSecond.SampleLevel(gLinearSampler, i.uv, 0.0f).rgb * gToggles2.w;
 
     float3 c = Filmic((gInput.SampleLevel(gPointSampler, i.uv, 0.0f).rgb + bloom) * exposure);
+    float3 flare = float3(0.0f, 0.0f, 0.0f);
+    if (gPass.x > 0.5f)
+    {
+        float visible = gSunSeen.SampleLevel(gPointSampler, float2(0.5f, 0.5f), 0.0f).r;
+        if (visible > 0.001f) flare = LensFlare(i.uv, visible);
+    }
     if (gPost.y > 0.5f)
     {
         // Temporal filtering softens slightly; put the local contrast back.
@@ -408,6 +486,7 @@ float4 PSFinal(FSOut i) : SV_TARGET
         around += Filmic((gInput.SampleLevel(gPointSampler, i.uv - float2(0.0f, gScreen.w), 0.0f).rgb + bloom) * exposure);
         c = saturate(c + (c - around * 0.25f) * 0.32f);
     }
+    c = c + flare * (float3(1.0f, 1.0f, 1.0f) - c); // screened on, never clipping
     // Gentle saturation and vignette.
     float grey = Luminance(c);
     c = saturate(lerp(float3(grey, grey, grey), c, 1.08f));

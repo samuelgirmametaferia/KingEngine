@@ -106,7 +106,7 @@ private:
 
     Target mScene, mDepth, mMirror, mMirrorDepth, mAo, mAoBlur, mVolume, mComposite;
     Target mHistory[2], mBloom[kBloomLevels], mLuminance, mAdapted[2];
-    Target mSkyMap;
+    Target mSkyMap, mSunSeen;
     uint32_t mSkyVersion = 0;
     ID3D11Texture2D* mMaterialTex[3] = {}; // colour, normal, packed AO/rough/metal
     ID3D11ShaderResourceView* mMaterialSRV[3] = {};
