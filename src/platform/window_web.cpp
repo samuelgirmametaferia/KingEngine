@@ -30,7 +30,19 @@ struct State
     double lookY = 0.0;
     int width = 0;
     int height = 0;
+    std::function<bool(int, int)> captureTest;
 } gState;
+
+// The browser may refuse (too soon after Esc, say), which is not an error here.
+void RequestPointerLock()
+{
+    EM_ASM({
+        const canvas = document.querySelector('#canvas');
+        if (!canvas || !canvas.requestPointerLock) return;
+        const request = canvas.requestPointerLock();
+        if (request && request.catch) request.catch(() => {});
+    });
+}
 
 void Push(Window::Event e)
 {
@@ -94,8 +106,9 @@ EM_BOOL OnMouse(int type, const EmscriptenMouseEvent* in, void*)
     }
     Push(e);
     // Pointer lock is only granted from inside the click itself.
-    if (type == EMSCRIPTEN_EVENT_MOUSEDOWN && in->button == 0 && !gState.captured)
-        emscripten_request_pointerlock(kCanvas, false);
+    if (type == EMSCRIPTEN_EVENT_MOUSEDOWN && in->button == 0 && !gState.captured &&
+        (!gState.captureTest || gState.captureTest(e.mouseX, e.mouseY)))
+        RequestPointerLock();
     return EM_TRUE;
 }
 
@@ -170,7 +183,7 @@ void Window::PushEvent(const Event& e)
 void Window::SetMouseCaptured(bool captured)
 {
     if (captured)
-        emscripten_request_pointerlock(kCanvas, false);
+        RequestPointerLock();
     else if (gState.captured)
         emscripten_exit_pointerlock();
 }
@@ -260,3 +273,11 @@ void DrawableSize(HWND, int* width, int* height)
 
 } // namespace platform
 } // namespace king
+
+namespace king::platform
+{
+void SetCaptureTest(std::function<bool(int, int)> test)
+{
+    gState.captureTest = std::move(test);
+}
+}
