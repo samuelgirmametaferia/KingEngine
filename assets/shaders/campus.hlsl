@@ -768,11 +768,13 @@ cbuffer FrameCB : register(b5)
     float4 gSH[9];
     float4 gLampPos[24];
     float4 gLampRgb[24];
+    float4 gStars;    // x local sidereal time in radians
 };
 
-Texture2D<float4> gReflectionMap : register(t10); // half resolution mirrored view
+Texture2D<float4> gReflectionMap : register(t10); // mirrored view, with mips
 Texture2D<float4> gAoMap : register(t11);         // r occlusion, g distance
 Texture2D<float4> gSkyMap : register(t12);        // lat-long radiance, rough levels in the mips
+Texture2D<float4> gStarMap : register(t4);        // star brightness, square root, celestial lat-long
 SamplerState gWrapSampler : register(s6);         // anisotropic, repeating
 SamplerState gClampSampler : register(s7);
 
@@ -795,13 +797,16 @@ static float3 SkyColor(float3 d, float3 sunDir)
     sky += SunTransmittance(sunDir.y) * (smoothstep(0.99990f, 0.99996f, mu) * 30.0f * smoothstep(-0.02f, 0.02f, sunDir.y));
     if (gSun.w > 0.0f && d.y > 0.0f)
     {
-        float3 c = floor(d * 330.0f);
-        float h = Hash13(c);
-        if (h > 0.9972f)
-        {
-            float3 f = d * 330.0f - c - float3(0.5f, 0.5f, 0.5f);
-            sky += float3(0.85f, 0.9f, 1.0f) * (saturate(1.0f - length(f) * 1.7f) * gSun.w * (h - 0.9972f) * 520.0f * saturate(d.y * 5.0f));
-        }
+        // The real sky for Boston's latitude, from a star catalogue map in
+        // celestial coordinates; gStars.x turns it to the hour.
+        const float sinLat = 0.6738f, cosLat = 0.7389f;
+        float sinDec = sinLat * d.y + cosLat * d.z;
+        float hourAngle = atan2(-d.x, cosLat * d.y - sinLat * d.z);
+        float2 uv = float2(frac(0.5f - (gStars.x - hourAngle) * 0.15915494f), acos(clamp(sinDec, -1.0f, 1.0f)) * 0.31830989f);
+        float star = gStarMap.SampleLevel(gWrapSampler, uv, 0.0f).r;
+        // Haze takes the low ones and cloud (brighter than clear sky) hides the rest.
+        float clear = saturate((0.050f - dot(sky, float3(0.2f, 0.7f, 0.1f))) * 30.0f);
+        sky += float3(0.86f, 0.91f, 1.0f) * (star * star * star * 2.6f * gSun.w * clear * smoothstep(0.03f, 0.35f, d.y));
         float mm = dot(d, MoonDir());
         if (mm > 0.99990f)
         {

@@ -24,3 +24,7 @@ Material maps in pbr/, all from Poly Haven, licence CC0 1.0 (large ones reduced 
 | bronze | https://polyhaven.com/a/green_metal_rust |
 
 The limestone normal and occlusion/roughness maps are derived from its colour map.
+
+stars.png is baked by tools/bake_stars.swift from the 4K celestial star map of
+Deep Star Maps 2020, https://svs.gsfc.nasa.gov/4851. Credit: NASA/Goddard Space
+Flight Center Scientific Visualization Studio. Gaia DR2: ESA/Gaia/DPAC.

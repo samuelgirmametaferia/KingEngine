@@ -133,8 +133,14 @@ void SkyBaker::Bake(float hours, SkyProbe& out) const
             }
             if (w.night > 0.0f)
             {
-                float3 night = lerp(float3(0.040f, 0.052f, 0.100f), float3(0.006f, 0.012f, 0.038f), smoothstep(0.0f, 0.6f, up));
-                night = night + float3(0.085f, 0.050f, 0.032f) * std::exp(-up * 9.0f); // city glow
+                // Over a city: grey blue, warm towards the horizon, with thin cloud lit from below.
+                float3 night = lerp(float3(0.046f, 0.045f, 0.062f), float3(0.007f, 0.011f, 0.027f), smoothstep(0.0f, 0.55f, up));
+                night = night + float3(0.105f, 0.064f, 0.040f) * std::exp(-up * 7.0f);
+                const float k = 1.0f / (up + 0.13f);
+                const float3 q(d.x * k * 1.1f, 5.1f, d.z * k * 1.9f);
+                const float n = Fbm4(q) * 0.68f + Fbm4(q * 3.6f + float3(5.2f, 1.3f, 9.1f)) * 0.32f;
+                const float cover = smoothstep(0.47f, 0.76f, n) * smoothstep(0.02f, 0.20f, up);
+                night = lerp(night, lerp(float3(0.036f, 0.033f, 0.040f), float3(0.130f, 0.088f, 0.062f), std::exp(-up * 2.6f)), cover * 0.75f);
                 c = c + night * w.night;
             }
             pixels[(size_t)j * width + i] = c;
