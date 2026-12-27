@@ -158,6 +158,7 @@ struct ProgramBlock
     int slot;
     bool vertexStage;
     bool pixelStage;
+    GLint size;
 };
 
 struct Program
@@ -277,7 +278,9 @@ const Program& GetProgram(const ShaderEntry* vs, const ShaderEntry* ps)
                 continue;
             }
             glUniformBlockBinding(program.name, index, binding);
-            program.blocks.push_back({ binding, cb.slot, stage == 0, stage == 1 });
+            GLint size = 0;
+            glGetActiveUniformBlockiv(program.name, index, GL_UNIFORM_BLOCK_DATA_SIZE, &size);
+            program.blocks.push_back({ binding, cb.slot, stage == 0, stage == 1, size });
         }
     }
 
@@ -597,6 +600,11 @@ public:
     void OMSetBlendState(ID3D11BlendState* state, const FLOAT[4], UINT) override { mBlend = static_cast<BlendState*>(state); }
     void OMSetDepthStencilState(ID3D11DepthStencilState* state, UINT) override { mDepthState = static_cast<DepthStencilState*>(state); }
     void RSSetState(ID3D11RasterizerState* state) override { mRaster = static_cast<RasterizerState*>(state); }
+    void RSSetScissorRects(UINT count, const D3D11_RECT* rects) override
+    {
+        if (count && rects)
+            mScissor = rects[0];
+    }
     void RSSetViewports(UINT count, const D3D11_VIEWPORT* viewports) override
     {
         if (count && viewports)
@@ -721,6 +729,22 @@ private:
                         mPS ? mPS->entry->entry : "none");
     }
 
+    static GLuint ZeroBlock(GLint size)
+    {
+        static GLuint name = 0;
+        static GLint capacity = 0;
+        if (size > capacity)
+        {
+            capacity = size;
+            const std::vector<uint8_t> zeros(static_cast<size_t>(size), 0);
+            if (!name)
+                glGenBuffers(1, &name);
+            glBindBuffer(GL_UNIFORM_BUFFER, name);
+            glBufferData(GL_UNIFORM_BUFFER, size, zeros.data(), GL_STATIC_DRAW);
+        }
+        return name;
+    }
+
     bool Prepare(UINT startInstance, INT baseVertex)
     {
         if (!mVS)
@@ -750,7 +774,8 @@ private:
             Buffer* buffer = block.vertexStage ? mStage[0].constants[block.slot].get() : nullptr;
             if (!buffer && block.pixelStage)
                 buffer = mStage[1].constants[block.slot].get();
-            glBindBufferBase(GL_UNIFORM_BUFFER, block.binding, buffer ? buffer->name : 0);
+            // D3D reads zeros from an empty slot; WebGL drops the whole draw instead.
+            glBindBufferBase(GL_UNIFORM_BUFFER, block.binding, buffer ? buffer->name : ZeroBlock(block.size));
         }
         BindTextures(program);
         BindVertices(startInstance, baseVertex);
@@ -773,6 +798,14 @@ private:
             glEnable(GL_CULL_FACE);
             glCullFace(d.CullMode == D3D11_CULL_FRONT ? GL_FRONT : GL_BACK);
         }
+        // Targets are stored top down like the viewport, so no flip here.
+        if (d.ScissorEnable)
+        {
+            glEnable(GL_SCISSOR_TEST);
+            glScissor(mScissor.left, mScissor.top, mScissor.right - mScissor.left, mScissor.bottom - mScissor.top);
+        }
+        else
+            glDisable(GL_SCISSOR_TEST);
         // Winding is mirrored by the y flip.
         glFrontFace(d.FrontCounterClockwise ? GL_CW : GL_CCW);
 
@@ -958,6 +991,7 @@ private:
     UINT mIndexOffset = 0;
     D3D11_PRIMITIVE_TOPOLOGY mTopology = D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
     D3D11_VIEWPORT mViewport{};
+    D3D11_RECT mScissor{};
     Stage mStage[2];
 };
 

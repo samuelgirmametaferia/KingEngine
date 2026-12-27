@@ -485,7 +485,6 @@ static int RunApp(const king::demo::AppOptions& options, HINSTANCE hInstance, in
     float pointerX = -1.0f, pointerY = -1.0f; // window points
     bool pointerDown = false;
     bool pointerPressed = false; // pressed and possibly released within one frame
-    bool captureRefused = false;
     // Scene changes fade through black.
     int pendingShot = -1;
     float fade = 0.0f;
@@ -527,6 +526,8 @@ static int RunApp(const king::demo::AppOptions& options, HINSTANCE hInstance, in
     float postBloomThreshold = 1.15f;
 
     bool prevKeys[256]{};
+    // A tap can press and release between two frames; the release waits a frame.
+    bool pressedNow[256]{}, releaseNext[256]{};
 
     // Stress test config (colors only).
     const uint32_t stressMaxSpheres = EnvUInt(L"KING_STRESS_MAX_SPHERES", 5000u);
@@ -590,6 +591,12 @@ static int RunApp(const king::demo::AppOptions& options, HINSTANCE hInstance, in
 #endif
         return points > 0.0 ? (float)(device.BackBufferWidth() / points) : 1.0f;
     };
+#ifdef __EMSCRIPTEN__
+    // The browser only grants the mouse inside the click, so it has to ask then.
+    king::platform::SetCaptureTest([&](int x, int y) {
+        return !(showUi && overlay.Contains(x * pointerScale(), y * pointerScale()));
+    });
+#endif
 
     king::Window::Event ev{};
     // One frame; returns false when the app should exit.
@@ -661,6 +668,10 @@ static int RunApp(const king::demo::AppOptions& options, HINSTANCE hInstance, in
         input.mouseDeltaX = 0.0f;
         input.mouseDeltaY = 0.0f;
 
+        for (int vk = 0; vk < 256; ++vk)
+            if (releaseNext[vk])
+                input.keys[vk] = releaseNext[vk] = prevKeys[vk] = false;
+        std::memset(pressedNow, 0, sizeof(pressedNow));
         while (window.PollEvent(ev))
         {
             if (ev.type == king::Window::EventType::Resize)
@@ -687,16 +698,25 @@ static int RunApp(const king::demo::AppOptions& options, HINSTANCE hInstance, in
                 input.rmbDown = false;
                 input.haveMousePos = false;
                 std::memset(input.keys, 0, sizeof(input.keys));
+                std::memset(releaseNext, 0, sizeof(releaseNext));
             }
             else if (ev.type == king::Window::EventType::KeyDown)
             {
                 if (ev.key < 256)
-                    input.keys[ev.key] = true;
+                {
+                    input.keys[ev.key] = pressedNow[ev.key] = true;
+                    releaseNext[ev.key] = false;
+                }
             }
             else if (ev.type == king::Window::EventType::KeyUp)
             {
                 if (ev.key < 256)
-                    input.keys[ev.key] = false;
+                {
+                    if (pressedNow[ev.key])
+                        releaseNext[ev.key] = true;
+                    else
+                        input.keys[ev.key] = false;
+                }
             }
             else if (ev.type == king::Window::EventType::MouseButtonDown)
             {
@@ -717,7 +737,6 @@ static int RunApp(const king::demo::AppOptions& options, HINSTANCE hInstance, in
 #ifndef _WIN32
                 // Click the view to look around; Esc releases the mouse.
                 const bool onPanel = showUi && overlay.Contains(pointerX * pointerScale(), pointerY * pointerScale());
-                captureRefused = onPanel; // the browser captures on its own; undo that
                 if (ev.button == king::Window::MouseButton::Left && !window.MouseCaptured() && !onPanel)
                 {
                     window.SetMouseCaptured(true);
@@ -785,14 +804,11 @@ static int RunApp(const king::demo::AppOptions& options, HINSTANCE hInstance, in
                     demo->OnKeyPressed(scene, (uint32_t)vk);
             }
 #ifndef _WIN32
-        if (captureRefused)
-        {
-            window.SetMouseCaptured(false);
-            captureRefused = window.MouseCaptured() || pointerDown;
-        }
+#ifndef __EMSCRIPTEN__
         std::string chosen;
         if (king::platform::TakeChosenFile(chosen))
             demo->OpenFile(scene, chosen);
+#endif
 #endif
 
         // The panel.

@@ -62,6 +62,8 @@ if (EMSCRIPTEN)
         -sALLOW_MEMORY_GROWTH=1
         -sENVIRONMENT=web
         -sEXIT_RUNTIME=0
+        # Names are left alone: the minifier and this Binaryen disagree about them.
+        -g3
         -sSTACK_SIZE=1MB
         # The browser decodes the pictures as the files are preloaded.
         --use-preload-plugins

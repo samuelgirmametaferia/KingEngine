@@ -3,6 +3,7 @@
 #include <windows.h>
 
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -24,5 +25,10 @@ float PixelDensity(HWND window);
 // Asks for a file without blocking; TakeChosenFile returns it once picked.
 void ShowOpenFile(HWND window, const char* description, const char* extension);
 bool TakeChosenFile(std::string& path);
+
+#ifdef __EMSCRIPTEN__
+// Whether a click at this point of the canvas should lock the mouse.
+void SetCaptureTest(std::function<bool(int x, int y)> test);
+#endif
 
 } // namespace king::platform
