@@ -301,14 +301,127 @@ def cards(pos, uv, tris, keep, extra, grow, rng):
     return positions, normal, np.concatenate(indices), np.concatenate(uvs)
 
 
+def surface_points(pos, tris, step=0.12):
+    """Points spread over the triangles, for finding the nearest branch."""
+    a, b, c = (pos[tris[:, k]] for k in range(3))
+    longest = np.maximum.reduce([np.linalg.norm(b - a, axis=1), np.linalg.norm(c - b, axis=1), np.linalg.norm(a - c, axis=1)])
+    n = np.clip(np.ceil(longest / step), 1, 16).astype(int)
+    out = []
+    for k in np.unique(n):
+        i, j = np.meshgrid(np.arange(k + 1), np.arange(k + 1))
+        keep = i + j <= k
+        u, v = i[keep] / k, j[keep] / k
+        pick = n == k
+        out.append((a[pick][:, None] + (b - a)[pick][:, None] * u[None, :, None] + (c - a)[pick][:, None] * v[None, :, None]).reshape(-1, 3))
+    return np.concatenate(out)
+
+
+def nearest(points, cloud):
+    """Distance to, and position of, the closest cloud point to each point."""
+    distance, where = np.empty(len(points)), np.empty((len(points), 3))
+    cloud = cloud.astype(np.float32)
+    square = (cloud ** 2).sum(1)
+    for i in range(0, len(points), 512):
+        p = points[i:i + 512].astype(np.float32)
+        d = square[None] - 2 * p @ cloud.T + (p ** 2).sum(1)[:, None]
+        j = d.argmin(1)
+        where[i:i + 512] = cloud[j]
+        distance[i:i + 512] = np.linalg.norm(p - cloud[j], axis=1)
+    return distance, where
+
+
+def twig(start, end, r0, r1, rng):
+    """A thin, slightly crooked three-sided stick: positions, normals, triangles, texture."""
+    along = end - start
+    length = np.linalg.norm(along)
+    mid = (start + end) / 2 + rng.normal(0, 0.05, 3) * length + np.array([0, 0.06 * length, 0])
+    path, radius = [start, mid, end], [r0, (r0 + r1) / 2, r1]
+    axis = along / max(length, 1e-6)
+    side = np.cross(axis, [0.3, 0.9, 0.2])
+    side /= max(np.linalg.norm(side), 1e-6)
+    other = np.cross(axis, side)
+    pos, nrm, uv, tris = [], [], [], []
+    for ring, (p, r) in enumerate(zip(path, radius)):
+        for k in range(4):
+            angle = k / 3 * 2 * np.pi
+            n = side * np.cos(angle) + other * np.sin(angle)
+            pos.append(p + n * r)
+            nrm.append(n)
+            uv.append((k / 3, ring * length / 2 / 1.1))
+    for ring in range(2):
+        for k in range(3):
+            i = ring * 4 + k
+            tris += [(i, i + 4, i + 1), (i + 1, i + 4, i + 5)]
+    return np.array(pos), np.array(nrm), np.array(tris), np.array(uv)
+
+
+def attach(pos, nrm, tris, card, bark, grow, radius, rng):
+    """Leaf cards that hang in mid air get a twig from the nearest branch, one for each
+    bunch of them; those too far out for a twig to be believed are dropped."""
+    quads = islands_of(len(pos), tris)
+    count = quads.max() + 1
+    centre = np.zeros((count, 3))
+    index = np.zeros(len(pos), int)
+    for t, q in zip(tris, quads):
+        index[t] = q
+    np.add.at(centre, index, pos)
+    centre /= np.bincount(index, minlength=count)[:, None]
+    corner_gap, _ = nearest(pos, bark)
+    gap, root = nearest(centre, bark)
+    closest = np.full(count, np.inf)
+    np.minimum.at(closest, index, corner_gap)
+    loose = np.minimum(closest, gap) > 0.22 * grow
+    drop = np.zeros(count, bool)
+    twigs = []
+    cells = {}
+    for q in np.flatnonzero(loose):
+        cells.setdefault(tuple(np.floor(centre[q] / (0.55 * grow)).astype(int)), []).append(q)
+    for members in cells.values():
+        middle = centre[members].mean(0)
+        length, start = nearest(middle[None], bark)
+        if length[0] > 1.7 or radius is None and length[0] > 0.7 * grow:
+            drop[members] = True
+        elif radius is not None:
+            twigs.append(twig(start[0], middle, radius, radius * 0.4, rng))
+    keep = ~drop[quads]
+    used, t = np.unique(tris[keep], return_inverse=True)
+    return (pos[used], nrm[used], t.reshape(-1, 3), card[used]), twigs, int(loose.sum()), int(drop.sum())
+
+
+def bark_uv(pos, uv, tris):
+    """The pack's bark coordinates run round a limb (u) and along it (v): scale each limb
+    so one texture tile is about 1.1 metres, whole tiles around so there is no seam."""
+    label = islands_of(len(pos), tris)
+    out = np.zeros((len(pos), 2))
+    edges = np.concatenate([tris[:, [0, 1]], tris[:, [1, 2]], tris[:, [2, 0]]])
+    owner = np.tile(label, 3)
+    for island in range(label.max() + 1):
+        e = edges[owner == island]
+        d3 = np.linalg.norm(pos[e[:, 1]] - pos[e[:, 0]], axis=1)
+        du = np.abs(uv[e[:, 1]] - uv[e[:, 0]])
+        per = []
+        for axis in (0, 1):
+            pick = (du[:, axis] > 3 * du[:, 1 - axis]) & (du[:, axis] > 1e-4)
+            per.append(np.median(d3[pick] / du[pick, axis]) if pick.any() else 1.0)
+        used = np.unique(tris[label == island])
+        scaled = uv[used] * np.array([max(1.0, np.round(per[0] / 1.1)), per[1] / 1.1])
+        out[used] = scaled - np.floor(scaled.min(0))
+    return out
+
+
+def bark_extra(uv):
+    """Stored as the card data of a limb: coordinates, then two zeros that say "bark"."""
+    return np.concatenate([(uv + 8) / 64, np.zeros((len(uv), 2))], 1)
+
+
 def oak(models, out):
     g = Glb(os.path.join(models, "oak_pack/oak_trees_pack_17var_lods_seasons_gameready.glb"))
-    size = 1024
+    size = 2048
     image = g.rgba(2, size)  # summer leaf sprays
     subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgba", "-s", f"{size}x{size}",
                     "-i", "-", "-pred", "mixed", os.path.join(out, "oak_leaves.png")],
                    input=np.round(image * 255).astype(np.uint8).tobytes(), check=True)
-    scale = 0.8  # about sixteen metres, the height of the court's trees
+    scale = 0.9
 
     def foot(p):
         # The pack sets its trees and detail levels out side by side: centre each on its own foot.
@@ -316,19 +429,51 @@ def oak(models, out):
         at[1] = 0
         return at
 
-    # Per level: the pack's level it comes from, every how many cards, the share repeated, their size.
-    plan = ((0, 1, 0.75, 1.08), (1, 1, 0.3, 1.2), (2, 4, 0.0, 2.3))
-    for variant, name in enumerate(("Big_oak_tree__001", "Big_oak_tree__002", "Big_oak_tree__003")):
+    # Per level: the pack's level it comes from, every how many cards, the share repeated,
+    # their size, and the radius of added twigs (none are drawn far away).
+    plan = ((0, 1, 0.75, 1.08, 0.022), (1, 1, 0.3, 1.2, 0.032), (2, 4, 0.0, 2.3, None))
+    # Per variant: how far the crown is lifted on the trunk, and how broad and deep it is.
+    shapes = ((2.4, 1.00, 1.00), (1.3, 1.14, 0.90), (3.0, 0.86, 1.14), (1.8, 1.06, 1.04))
+    for variant, (lift, broad, deep) in enumerate(shapes):
+        name = f"Big_oak_tree__{variant + 1:03d}"
         levels, counts = [], []
-        for level, (source, keep, extra, grow) in enumerate(plan):
-            bp, bn, _, bt = g.mesh(f"{name}_LOD{source}_Bark")
+        for level, (source, keep, extra, grow, radius) in enumerate(plan):
+            bp, bn, buv, bt = g.mesh(f"{name}_LOD{source}_Bark")
             lp, _, uv, lt = g.mesh(f"{name}_LOD{source}_Cluster")
             origin = foot(bp)
-            leaves = cards((lp - origin) * scale, uv, lt, keep, extra, grow, np.random.default_rng(31 + variant))
-            levels.append([(CARD, (1.0, 1.0, 1.0)) + leaves, (TRUNK, (0.11, 0.09, 0.07), (bp - origin) * scale, bn, bt)])
-            counts.append((len(leaves[2]), len(bt)))
+
+            def shape(p):
+                p = (p - origin) * scale
+                # The trunk is drawn out above head height, and the crown goes up with it.
+                t = np.clip((p[:, 1] - 1.0) / 3.0, 0, 1)
+                crown = np.clip((p[:, 1] - 2.0) / 3.0, 0, 1)
+                q = p.copy()
+                q[:, 0] *= 1 + (broad - 1) * crown
+                q[:, 2] *= 1 + (broad - 1) * crown
+                q[:, 1] = p[:, 1] + lift * t * t * (3 - 2 * t) + (deep - 1) * np.maximum(p[:, 1] - 4.0, 0)
+                return q
+
+            bp2 = shape(bp)
+            bn2 = bn.copy()
+            lpos, lnrm, ltris, lcard = cards(shape(lp), uv, lt, keep, extra, grow, np.random.default_rng(31 + variant))
+            cloud = surface_points(bp2, bt)
+            (lpos, lnrm, ltris, lcard), twigs, loose, dropped = attach(lpos, lnrm, ltris, lcard, cloud, grow, radius,
+                                                                      np.random.default_rng(7 + variant))
+            positions, normals, triangles, coords = [bp2], [bn2], [bt], [bark_uv(bp2, buv, bt)]
+            first = len(bp2)
+            for p, n, t, c in twigs:
+                positions.append(p)
+                normals.append(n)
+                triangles.append(t + first)
+                coords.append(c)
+                first += len(p)
+            wood = [np.concatenate(a) for a in (positions, normals, triangles, coords)]
+            levels.append([(CARD, (1.0, 1.0, 1.0), lpos, lnrm, ltris, lcard),
+                           (TRUNK, (0.11, 0.09, 0.07), wood[0], wood[1], wood[2], bark_extra(wood[3]))])
+            counts.append((len(ltris), len(wood[2]), loose, dropped, len(twigs)))
         write(os.path.join(out, f"oak{variant}.kmesh"), levels)
-        print("oak", variant, "(leaf, bark) triangles per level", counts)
+        print("oak", variant, "(leaf, wood, loose, dropped, twigs) per level", counts,
+              "height %.1f" % levels[0][0][2][:, 1].max())
 
 
 if __name__ == "__main__":
