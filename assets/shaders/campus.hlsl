@@ -1045,7 +1045,10 @@ CardOut VSCardMain(CardIn v)
     o.nrm.x = dot(ln, float4(v.nRow0.x, v.nRow1.x, v.nRow2.x, v.nRow3.x));
     o.nrm.y = dot(ln, float4(v.nRow0.y, v.nRow1.y, v.nRow2.y, v.nRow3.y));
     o.nrm.z = dot(ln, float4(v.nRow0.z, v.nRow1.z, v.nRow2.z, v.nRow3.z));
-    o.albedo = v.albedo;
+    // No two plants are the same shade: each varies a little by where it stands.
+    float own = frac(sin(dot(v.iRow3.xz, float2(12.9898f, 78.233f))) * 43758.5453f);
+    float bright = 0.86f + 0.28f * frac(own * 7.31f);
+    o.albedo = float4(v.albedo.rgb * lerp(float3(0.88f, 0.98f, 1.04f), float3(1.14f, 1.03f, 0.86f), own) * bright, v.albedo.a);
     o.rm = v.rm;
     o.flags = v.flags;
     o.card = v.card;
