@@ -369,15 +369,18 @@ static Surf MakeSurface(int id, float3 p, float3 n, float3 tint, float rough, fl
         g = g * 1.4f; // keeps shaded turf readable against the pale stone
         if (id == M_BLADE)
         {
-            float t = saturate(p.y / 0.09f);
-            s.albedo = g * (0.55f + 1.15f * t);
+            // tint: tuft shade, blade shade and how far up the blade this is.
+            float t = tint.z;
+            float3 blade = lerp(g, g * float3(1.35f, 1.18f, 0.72f), tint.x * tint.x);
+            s.albedo = blade * (0.55f + 0.85f * t) * (0.85f + 0.3f * tint.y);
             s.trans = 0.5f;
-            s.ao = 0.55f + 0.45f * t;
-            s.rough = 0.6f;
+            s.ao = 0.62f + 0.38f * t;
+            s.rough = 0.62f;
         }
         else
         {
-            s.albedo = g * (0.75f + 0.5f * fine) * 0.92f;
+            // Matched to the blades' average, so gaps between them never read as bare.
+            s.albedo = g * (0.75f + 0.5f * fine) * 1.02f;
             s.normal = Bump(p, n, 18.0f, 0.9f, fw);
             s.rough = 0.95f;
         }
@@ -954,7 +957,8 @@ cbuffer GrassCB : register(b7)
 Texture2D<float4> gGrassMap : register(t1); // r density, g height / 0.4 m
 SamplerState gGrassSampler : register(s0);
 
-// One curved blade of three triangles per nine vertices; see GrassD3D11.
+// One cut blade of two triangles per six vertices; see GrassD3D11. Blades grow
+// in tufts that share height, lean and colour, the way turf does.
 VSOut VSGrass(uint vid : SV_VertexID, uint iid : SV_InstanceID)
 {
     VSOut o;
@@ -966,8 +970,8 @@ VSOut VSGrass(uint vid : SV_VertexID, uint iid : SV_InstanceID)
     o.flags = 1u; // receives shadows
 
     float4 tile = gGrassTiles[iid];
-    uint blade = vid / 9u;
-    uint corner = vid - blade * 9u;
+    uint blade = vid / 6u;
+    uint corner = vid - blade * 6u;
     // A low discrepancy sequence: any leading run of blades covers the tile evenly,
     // so thinning is just drawing fewer.
     float b = (float)blade;
@@ -975,7 +979,7 @@ VSOut VSGrass(uint vid : SV_VertexID, uint iid : SV_InstanceID)
     float3 base = float3(tile.x + spot.x * gGrassParams.y, 0.0f, tile.y + spot.y * gGrassParams.y);
 
     float dist = length(base - gCameraPos);
-    float keep = min(pow(9.0f / max(dist, 0.1f), 1.4f), 1.0f);
+    float keep = min(pow(10.0f / max(dist, 0.1f), 1.4f), 1.0f);
     float fade = saturate((keep - b / gGrassParams.z) / (0.2f * keep)) * saturate((gGrassParams.w - dist) / (0.3f * gGrassParams.w));
     if (fade <= 0.0f) return o;
     float2 cell = gGrassMap.SampleLevel(gGrassSampler, (base.xz - gGrassMapInfo.xy) * gGrassMapInfo.zw, 0.0f).rg;
@@ -985,35 +989,45 @@ VSOut VSGrass(uint vid : SV_VertexID, uint iid : SV_InstanceID)
     float h1 = Hash13(float3(base.x * 37.0f, base.z * 37.0f, 2.0f));
     float h2 = Hash13(float3(base.x * 37.0f, base.z * 37.0f, 3.0f));
     float h3 = Hash13(float3(base.x * 37.0f, base.z * 37.0f, 4.0f));
+    float2 tuft = floor(base.xz * 9.0f + float2(h2, h3) * 0.6f);
+    float t0 = Hash13(float3(tuft.x, tuft.y, 5.0f));
+    float t1 = Hash13(float3(tuft.x, tuft.y, 6.0f));
 
     float nominal = cell.g * 0.4f;
     float longness = saturate((nominal - 0.06f) / 0.09f);
     float clump = Noise3(base * 2.3f);
-    float height = nominal * 1.9f * (0.6f + 0.8f * h0) * (0.65f + 0.7f * clump) * fade;
+    float height = nominal * 1.35f * (0.75f + 0.35f * h0 + 0.3f * t0) * (0.75f + 0.5f * clump) * fade;
     // Fewer blades further out, each wider, so the lawn keeps its cover.
-    float width = 0.0056f * min(1.0f / sqrt(keep), 4.0f) * (0.75f + 0.5f * h1);
+    float width = 0.0058f * min(1.0f / sqrt(keep), 5.0f) * (0.75f + 0.5f * h1);
 
-    float angle = h2 * 6.2831853f;
+    float angle = t1 * 6.2831853f + (h2 - 0.5f) * 2.6f;
     float2 side = float2(cos(angle), sin(angle));
-    float2 lean = float2(-side.y, side.x) * (height * (0.25f + 0.6f * h3));
+    float2 lean = float2(-side.y, side.x) * (height * (0.2f + 0.9f * h3));
     // Gusts roll across the grass; long blades bend with them, mown ones barely stir.
     float2 wind = float2(0.86f, 0.51f);
     float t = gGrassParams.x;
     float gust = sin(t * 1.4f - dot(base.xz, wind) * 0.55f) + 0.5f * sin(t * 3.1f - dot(base.xz, float2(-0.3f, 0.95f)) * 1.7f + h0 * 2.0f);
-    float2 bend = lean + wind * (gust * height * (0.04f + 0.36f * longness));
+    float2 bend = lean + wind * (gust * height * (0.05f + 0.36f * longness));
 
-    float along = corner < 2u || corner == 3u ? 0.0f : (corner == 8u ? 1.0f : 0.55f);
-    float across = corner == 0u || corner == 3u || corner == 5u || corner == 6u ? -1.0f : (corner == 8u ? 0.0f : 1.0f);
+    // A blade seen edge on would vanish into a thread, so it shows a little more.
+    float2 toEye = normalize(gCameraPos.xz - base.xz + float2(0.0001f, 0.0f));
+    width *= 1.0f + 0.9f * abs(dot(side, toEye));
+
+    float along = corner == 0u || corner == 1u || corner == 3u ? 0.0f : 1.0f;
+    float across = corner == 0u || corner == 3u || corner == 5u ? -1.0f : 1.0f;
     float3 pos = base;
-    pos.xz += bend * (along * along) + side * (across * width * (1.0f - 0.3f * along));
-    pos.y = height * along * (1.0f - 0.18f * along);
+    pos.xz += bend * along + side * (across * width * (1.0f - (0.45f + 0.35f * longness) * along));
+    pos.y = height * along;
 
     float3 n = normalize(cross(float3(side.x, 0.0f, side.y), float3(bend.x, height, bend.y)));
     if (dot(n, gCameraPos - pos) < 0.0f) n = -n;
+    // Rounded across the blade, and lit mostly like the lawn it covers.
+    n = normalize(n + float3(side.x, 0.0f, side.y) * (across * 0.6f) + float3(0.0f, 1.1f, 0.0f));
 
     o.pos = mul(float4(pos, 1.0f), gViewProj);
     o.wpos = pos;
-    o.nrm = normalize(n * 0.85f + float3(0.0f, 1.0f, 0.0f)); // lit mostly like the lawn it covers
+    o.nrm = n;
+    o.albedo.rgb = float3(t0, h1, along);
     return o;
 }
 

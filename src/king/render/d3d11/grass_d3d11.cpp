@@ -99,8 +99,8 @@ void GrassD3D11::Draw(ID3D11DeviceContext* ctx, ID3D11Device* device, const Gras
 
     // Blades in a tile at full density, and how far blades reach before only the
     // ground texture is left.
-    const uint32_t full = quality == RenderQuality::High ? 8000u : quality == RenderQuality::Medium ? 4800u : 2000u;
-    const float reach = quality == RenderQuality::High ? 70.0f : quality == RenderQuality::Medium ? 50.0f : 30.0f;
+    const uint32_t full = quality == RenderQuality::High ? 12000u : quality == RenderQuality::Medium ? 8000u : 3000u;
+    const float reach = quality == RenderQuality::High ? 50.0f : quality == RenderQuality::Medium ? 40.0f : 30.0f;
 
     const Frustum frustum = Frustum::FromViewProjection(viewProj);
     std::vector<std::pair<float, float>> levels[kLevels];
@@ -120,7 +120,7 @@ void GrassD3D11::Draw(ID3D11DeviceContext* ctx, ID3D11Device* device, const Gras
             if (d > reach || !frustum.Intersects(AABB{ { x - 0.3f, 0.0f, z - 0.3f }, { x + kTile + 0.3f, 0.6f, z + kTile + 0.3f } }))
                 continue;
             // The same curve as the shader, evaluated at the nearest point.
-            const float keep = std::min(std::pow(9.0f / std::max(d, 0.1f), 1.4f), 1.0f);
+            const float keep = std::min(std::pow(10.0f / std::max(d, 0.1f), 1.4f), 1.0f);
             int level = 0;
             while (level + 1 < kLevels && keep * (float)full <= (float)(full >> (level + 1)))
                 ++level;
@@ -162,7 +162,7 @@ void GrassD3D11::Draw(ID3D11DeviceContext* ctx, ID3D11Device* device, const Gras
             }
             ctx->Unmap(mConstants, 0);
             ctx->VSSetConstantBuffers(7, 1, &mConstants);
-            ctx->DrawInstanced((full >> level) * 9u, (UINT)count, 0, 0);
+            ctx->DrawInstanced((full >> level) * 6u, (UINT)count, 0, 0);
         }
 }
 
