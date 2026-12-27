@@ -433,9 +433,10 @@ def oak(models, out):
     # their size, and the radius of added twigs (none are drawn far away).
     plan = ((0, 1, 0.75, 1.08, 0.022), (1, 1, 0.3, 1.2, 0.032), (2, 4, 0.0, 2.3, None))
     # Per variant: how far the crown is lifted on the trunk, and how broad and deep it is.
-    shapes = ((2.4, 1.00, 1.00), (1.3, 1.14, 0.90), (3.0, 0.86, 1.14), (1.8, 1.06, 1.04))
-    for variant, (lift, broad, deep) in enumerate(shapes):
-        name = f"Big_oak_tree__{variant + 1:03d}"
+    shapes = ((1, 2.4, 1.00, 1.00), (2, 1.3, 1.14, 0.90), (3, 3.0, 0.86, 1.14), (2, 3.4, 0.92, 1.18))
+    # The pack's fourth big oak is left out: it forks at the ground into a wide clump.
+    for variant, (tree, lift, broad, deep) in enumerate(shapes):
+        name = f"Big_oak_tree__{tree:03d}"
         levels, counts = [], []
         for level, (source, keep, extra, grow, radius) in enumerate(plan):
             bp, bn, buv, bt = g.mesh(f"{name}_LOD{source}_Bark")
