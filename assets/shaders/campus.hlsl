@@ -531,14 +531,16 @@ static float3 NightLights(float3 p, float3 n, float3 sunDir)
             float3 d = lp - p;
             float d2 = dot(d, d);
             float ndl = saturate(dot(n, d * (1.0f / sqrt(d2 + 0.0001f))));
-            sum = sum + float3(1.0f, 0.72f, 0.42f) * (ndl * 2.6f / (1.0f + d2 * 0.012f));
+            float spread = 1.0f - smoothstep(24.0f, 34.0f, abs(p.x)); // no edge where the washes end
+            sum = sum + float3(1.0f, 0.72f, 0.42f) * (ndl * 2.6f * spread / (1.0f + d2 * 0.012f));
         }
     }
     // Attic and dome floods.
-    if (p.y > 22.5f && p.z > 60.0f && abs(p.x) < 40.0f)
+    if (p.y > 21.0f && p.z > 60.0f && abs(p.x) < 56.0f)
     {
         float facing = saturate(-n.z * 0.65f + abs(n.x) * 0.25f + 0.22f);
-        sum = sum + float3(0.95f, 0.78f, 0.55f) * (facing * 0.65f * (1.0f - smoothstep(30.0f, 52.0f, p.y) * 0.4f));
+        float spread = (1.0f - smoothstep(20.0f, 55.0f, abs(p.x))) * smoothstep(21.0f, 25.0f, p.y);
+        sum = sum + float3(0.95f, 0.78f, 0.55f) * (facing * spread * 0.7f * (1.0f - smoothstep(30.0f, 52.0f, p.y) * 0.4f));
     }
     return sum * on;
 }
@@ -1196,6 +1198,7 @@ float4 PSMain(VSOut i) : SV_TARGET
     float shadow = 1.0f;
     gThinSurface = id == M_BLADE ? 1.0f : 0.0f;
     if ((i.flags & 1u) != 0u && id != M_SKY) shadow = ShadowVisibility(i.wpos, N, KeyDir(sunDir));
+    shadow = lerp(shadow, 1.0f, 0.7f * LampsOn(sunDir)); // moon shadows stay faint under city light
     // KING_SHADOW_DEBUG=1: the shadow factor alone, for tests/shadow_rotation.py.
     if (gCascadeSplitsNdc.w > 0.5f) return float4(shadow.xxx * 0.8f + 0.1f, 1.0f);
     gPixelOcclusion = ScreenOcclusion(i.pos.xy, dist);
