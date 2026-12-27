@@ -748,33 +748,71 @@ void Classical(Builder& b, const Facades& f, const std::vector<Footprint>& all, 
 }
 
 // Everything else: a wall per face with a window per floor and bay.
-void Modern(Builder& b, const std::vector<Footprint>& all, size_t self, const Look& wallLook, int style)
+// Near buildings get real openings, with reveals, a sill and glass set back; distant ones
+// keep their glass just proud of the wall, clear enough not to flicker.
+void Modern(Builder& b, const std::vector<Footprint>& all, size_t self, const Look& wallLook, int style, bool recess)
 {
     const Footprint& fp = all[self];
     const Outline& o = fp.outline;
     const Look pane{ M_GLASS, { 0.1f, 0.13f, 0.17f }, 0.1f };
     const int floors = max(1, (int)(fp.height / 3.8f));
     const float floor = fp.height / (float)floors;
+    // 0 punched windows, 1 ribbon windows, 2 curtain wall.
+    const float margin = style == 0 ? 0.18f : style == 1 ? 0.02f : 0.04f;
     for (size_t i = 0; i < o.size(); ++i)
     {
         const Edge e = MakeEdge(o, i);
         const V3 mid = e.a + e.along * (e.length * 0.5f);
-        WallQuad(b.Static(wallLook, mid.x, mid.z), e.a, e.a + e.along * e.length, 0.0f, fp.height, e.out);
+        MeshData& wall = b.Static(wallLook, mid.x, mid.z);
+        auto at = [&](float s, float out) { return e.a + e.along * s + e.out * out; };
+        auto face = [&](float s0, float s1, float y0, float y1) {
+            if (s1 - s0 > 0.001f && y1 - y0 > 0.001f) WallQuad(wall, at(s0, 0), at(s1, 0), y0, y1, e.out);
+        };
         EdgeBox(b.Static(kTrim, mid.x, mid.z), e, 0.0f, e.length, -0.2f, 0.12f, fp.height - 0.25f, fp.height + 0.35f);
         const int n = (int)(e.length / (style == 1 ? 7.0f : style == 2 ? 2.6f : 3.4f));
         const float width = n ? e.length / (float)n : 0.0f;
+        if (!n || !recess) face(0.0f, e.length, 0.0f, fp.height);
         for (int k = 0; k < n; ++k)
         {
-            if (Covered(all, self, e.a + e.along * (width * ((float)k + 0.5f)) + e.out * 0.7f)) continue;
+            const float left = width * (float)k, right = width * (float)(k + 1);
+            const float s0 = left + width * margin, s1 = right - width * margin;
+            if (Covered(all, self, at(left + width * 0.5f, 0.7f)))
+            {
+                if (recess) face(left, right, 0.0f, fp.height);
+                continue;
+            }
+            const float depth = recess ? (style == 2 ? 0.12f : 0.24f) : -0.09f;
+            float solid = 0.0f; // height up to which the column has been built
             for (int f = 0; f < floors; ++f)
             {
-                // 0 punched windows, 1 ribbon windows, 2 curtain wall.
-                const float margin = style == 0 ? 0.18f : style == 1 ? 0.02f : 0.04f;
-                const float s0 = width * (float)k + width * margin, s1 = width * (float)(k + 1) - width * margin;
                 const float y0 = floor * (float)f + (style == 2 ? 0.25f : 1.0f), y1 = floor * (float)(f + 1) - (style == 2 ? 0.2f : 0.55f);
-                WallQuad(b.Static(pane, mid.x, mid.z), e.a + e.along * s0 + e.out * 0.03f, e.a + e.along * s1 + e.out * 0.03f, y0, y1, e.out);
-                EdgeBox(b.Static(kTrim, mid.x, mid.z), e, s0 - 0.08f, s1 + 0.08f, 0.0f, 0.12f, y0 - 0.14f, y0);
-                EdgeBox(b.Static(kFrame, mid.x, mid.z), e, (s0 + s1) * 0.5f - 0.04f, (s0 + s1) * 0.5f + 0.04f, 0.02f, 0.07f, y0, y1);
+                const float g = -depth;
+                WallQuad(b.Static(pane, mid.x, mid.z), at(s0, g), at(s1, g), y0, y1, e.out);
+                if (recess)
+                {
+                    face(s0, s1, solid, y0);
+                    solid = y1;
+                    wall.Quad(at(s0, 0) + V3(0, y0, 0), at(s0, g) + V3(0, y0, 0), at(s0, g) + V3(0, y1, 0), at(s0, 0) + V3(0, y1, 0), e.along);
+                    wall.Quad(at(s1, 0) + V3(0, y0, 0), at(s1, g) + V3(0, y0, 0), at(s1, g) + V3(0, y1, 0), at(s1, 0) + V3(0, y1, 0), e.along * -1.0f);
+                    wall.Quad(at(s0, 0) + V3(0, y0, 0), at(s1, 0) + V3(0, y0, 0), at(s1, g) + V3(0, y0, 0), at(s0, g) + V3(0, y0, 0), { 0, 1, 0 });
+                    wall.Quad(at(s0, 0) + V3(0, y1, 0), at(s1, 0) + V3(0, y1, 0), at(s1, g) + V3(0, y1, 0), at(s0, g) + V3(0, y1, 0), { 0, -1, 0 });
+                }
+                MeshData& frame = b.Static(kFrame, mid.x, mid.z);
+                const float fo = g + 0.05f;
+                EdgeBox(frame, e, (s0 + s1) * 0.5f - 0.04f, (s0 + s1) * 0.5f + 0.04f, g - 0.01f, fo, y0, y1);
+                if (recess)
+                {
+                    EdgeBox(frame, e, s0, s1, g - 0.01f, fo - 0.01f, y0 + (y1 - y0) * 0.68f, y0 + (y1 - y0) * 0.68f + 0.07f);
+                    EdgeBox(b.Static(kTrim, mid.x, mid.z), e, s0 - 0.08f, s1 + 0.08f, -0.06f, 0.11f, y0 - 0.14f, y0 + 0.01f);
+                }
+                else
+                    EdgeBox(b.Static(kTrim, mid.x, mid.z), e, s0 - 0.08f, s1 + 0.08f, 0.0f, 0.16f, y0 - 0.14f, y0);
+            }
+            if (recess)
+            {
+                face(left, s0, 0.0f, fp.height);
+                face(s1, right, 0.0f, fp.height);
+                face(s0, s1, solid, fp.height);
             }
         }
     }
@@ -838,7 +876,10 @@ void City(Builder& b)
 
     const Look brick{ M_BRICK, { 0.30f, 0.11f, 0.07f }, 0.9f }, concrete{ M_STONE, { 0.33f, 0.31f, 0.28f }, 0.9f };
     const Look sky1{ M_SKYLINE, { 0.11f, 0.14f, 0.18f }, 0.5f }, sky2{ M_SKYLINE, { 0.20f, 0.15f, 0.12f }, 0.5f }, sky3{ M_SKYLINE, { 0.24f, 0.23f, 0.22f }, 0.5f };
-    const Look* far[3] = { &sky1, &sky2, &sky3 };
+    const Look sky4{ M_SKYLINE, { 0.30f, 0.12f, 0.08f }, 0.6f }, sky5{ M_SKYLINE, { 0.38f, 0.33f, 0.24f }, 0.6f }, sky6{ M_SKYLINE, { 0.06f, 0.11f, 0.13f }, 0.3f },
+        sky7{ M_SKYLINE, { 0.42f, 0.42f, 0.41f }, 0.6f };
+    const Look* far[7] = { &sky1, &sky4, &sky3, &sky5, &sky2, &sky7, &sky6 };
+    const Look roofs[4] = { kRoof, { M_ROOF, { 0.035f, 0.037f, 0.042f }, 0.9f }, { M_ROOF, { 0.36f, 0.36f, 0.35f }, 0.7f }, { M_ROOF, { 0.20f, 0.14f, 0.09f }, 0.95f } };
     for (size_t i = 0; i < all.size(); ++i)
     {
         const Footprint& fp = all[i];
@@ -853,18 +894,50 @@ void City(Builder& b)
             // Ribbon windows on the Student Center and its like, glass on the tall laboratories.
             const bool ribbons = std::strcmp(refs[i], "W20") == 0 || std::strcmp(refs[i], "9") == 0 || std::strcmp(refs[i], "13") == 0 || i % 7 == 3;
             const int style = fp.height > 34.0f ? 2 : ribbons ? 1 : 0;
-            Modern(b, all, i, style ? concrete : i % 3 ? concrete : brick, style);
+            Modern(b, all, i, style ? concrete : i % 3 ? concrete : brick, style, std::fabs(x) < 170 && z > -120 && z < 240);
         }
         else
         {
-            const Look& look = *far[i % 3];
+            const Look& look = *far[(i * 5 + i / 3) % 7];
             for (size_t k = 0; k < o.size(); ++k)
             {
                 const Edge e = MakeEdge(o, k);
                 WallQuad(b.Static(look, x, z), e.a, e.a + e.along * e.length, 0.0f, fp.height, e.out);
             }
         }
-        Cap(b.Static(kRoof, x, z), o, fp.kind == 0 && near ? (fp.height > 22.5f ? fp.height - 0.3f : 20.6f * min(fp.height / 21.0f, 1.0f)) : fp.height);
+        const bool classical = fp.kind == 0 && near;
+        const Look& roofing = classical ? kRoof : roofs[(i * 7 + i / 4) % 4];
+        Cap(b.Static(roofing, x, z), o, fp.kind == 0 && near ? (fp.height > 22.5f ? fp.height - 0.3f : 20.6f * min(fp.height / 21.0f, 1.0f)) : fp.height);
+        // Parapets, penthouses and plant, so that no two roofs read alike from above.
+        if (!classical)
+        {
+            Rng r{ 500u + (uint32_t)i };
+            float x0 = 1e9f, x1 = -1e9f, z0 = 1e9f, z1 = -1e9f;
+            for (const P2& p : o) { x0 = min(x0, p.a); x1 = max(x1, p.a); z0 = min(z0, p.b); z1 = max(z1, p.b); }
+            auto fits = [&](float px, float pz, float hw, float hd) {
+                return Inside(o, px - hw, pz - hd) && Inside(o, px + hw, pz - hd) && Inside(o, px - hw, pz + hd) && Inside(o, px + hw, pz + hd);
+            };
+            const bool modern = near || (std::fabs(x) < 270 && z > -120 && z < 320);
+            if (!modern)
+                for (size_t k = 0; k < o.size(); ++k)
+                {
+                    const Edge e = MakeEdge(o, k);
+                    EdgeBox(b.Static(i % 2 ? kTrim : kRoof, x, z), e, 0.0f, e.length, -0.3f, 0.05f, fp.height - 0.05f, fp.height + 0.8f);
+                }
+            const Look* tops[3] = { far[(i + 2) % 7], far[(i + 5) % 7], &roofs[(i + 1) % 4] };
+            int large = 0, small = 0;
+            const int wantLarge = 1 + (int)(r.F() * 2.999f), wantSmall = 4 + (int)(r.F() * 10.0f);
+            for (int k = 0; k < 60 && (large < wantLarge || small < wantSmall); ++k)
+            {
+                const bool big = large < wantLarge;
+                const float px = r.R(x0, x1), pz = r.R(z0, z1);
+                const float hw = big ? r.R(3.0f, 8.0f) : r.R(0.6f, 1.8f), hd = big ? r.R(2.5f, 6.0f) : r.R(0.6f, 1.8f);
+                const float h = big ? r.R(2.2f, 4.5f) : r.R(0.5f, 1.5f);
+                if (!fits(px, pz, hw + 1.0f, hd + 1.0f)) continue;
+                b.Static(big ? *tops[k % 3] : roofs[k % 4], x, z).Box({ px - hw, fp.height, pz - hd }, { px + hw, fp.height + h, pz + hd }, 63 & ~8);
+                big ? ++large : ++small;
+            }
+        }
         // Walls for the walker. Mouldings stand up to 0.26 m proud of the outline.
         for (size_t k = 0; k < o.size(); ++k)
         {
@@ -974,6 +1047,9 @@ void BuildingTen(Builder& b)
     // Stepped attic. Heights of the drum and rings below are the surveyed ones.
     Block(b, -23.0f, 23.0f, 68.6f, 118.2f, 21.0f, 27.2f, 0.75f);
     Block(b, -20.2f, 20.2f, 79.9f, 119.9f, 27.2f, 30.63f, 0.55f);
+    // Set back shoulders that carry the attic across to the wings.
+    for (float side : { -1.0f, 1.0f })
+        Block(b, min(side * 22.9f, side * 26.1f), max(side * 22.9f, side * 26.1f), 69.4f, 82.0f, 21.0f, 26.4f, 0.45f);
     for (int k = -4; k <= 4; ++k)
     {
         const float x = 4.5f * (float)k;
@@ -1085,6 +1161,8 @@ void Ribbon(Builder& b, const Look& look, const Outline& line, float width, floa
     }
 }
 
+constexpr float kLawnY = 0.035f;
+
 void Ground(Builder& b)
 {
     const Look road{ M_ROAD, { 0.05f, 0.05f, 0.055f }, 0.9f };
@@ -1099,19 +1177,20 @@ void Ground(Builder& b)
                 b.Static(look, (xa + xb) * 0.5f, (za + zb) * 0.5f).Quad({ xa, y, za }, { xb, y, za }, { xb, y, zb }, { xa, y, zb }, { 0, 1, 0 });
             }
     };
+    // Ground layers sit a few centimetres apart so that they do not flicker when seen from far off.
     plane(kPaver, -500, 500, kShore, 460, 0.0f, 48.0f);
     plane(road, -900, 900, -900, -560, 0.0f, 300.0f);
     plane(water, -900, 900, -560, kShore, RIVER_Y, 190.0f);
     for (const survey::Shape& g : survey::grass)
     {
         const Outline o = Points(g);
-        Cap(b.Static(lawn, o[0].a, o[0].b), o, 0.012f);
+        Cap(b.Static(lawn, o[0].a, o[0].b), o, kLawnY);
     }
-    for (const survey::Path& p : survey::paths) Ribbon(b, kPaver, Points(p.line), p.width, 0.024f);
+    for (const survey::Path& p : survey::paths) Ribbon(b, kPaver, Points(p.line), p.width, 0.08f);
     for (const survey::Road& r : survey::roads)
     {
         const Outline line = Points(r.line);
-        Ribbon(b, road, line, r.width, 0.036f);
+        Ribbon(b, road, line, r.width, 0.125f);
         if (!r.traffic || r.width < 8.0f) continue;
         // Dashed centre or lane line.
         float carry = 0;
@@ -1122,7 +1201,7 @@ void Ground(Builder& b)
             {
                 if (carry < 0) continue;
                 const float t0 = carry / l, t1 = (carry + 3.0f) / l;
-                Ribbon(b, mark, { { line[i].a + dx * t0, line[i].b + dz * t0 }, { line[i].a + dx * t1, line[i].b + dz * t1 } }, 0.14f, 0.048f);
+                Ribbon(b, mark, { { line[i].a + dx * t0, line[i].b + dz * t0 }, { line[i].a + dx * t1, line[i].b + dz * t1 } }, 0.14f, 0.15f);
             }
             carry -= l;
         }
@@ -1150,7 +1229,9 @@ void Ground(Builder& b)
     b.campus.river.boundsMin = { -900, RIVER_Y, -560 };
     b.campus.river.boundsMax = { 900, RIVER_Y, kShore };
 
-    // Where grass grows and how tall it stands, from the same survey.
+    // Where grass grows comes from the survey. It records no mowing or heights, so every
+    // length here is an estimate: 5 cm on the court, 9 cm elsewhere, 16 cm on the river
+    // side and 18 cm round tree trunks. Blades start below the lawn surface, hence kLawnY.
     Campus::GrassMap& map = b.campus.grass;
     map.originX = -150;
     map.originZ = -180;
@@ -1175,12 +1256,12 @@ void Ground(Builder& b)
             if (!Inside(shape, x, z)) return;
             map.density[k] = 255;
             // Mown court lawns are short; verges toward the river grow longer.
-            map.height[k] = z < -100.0f ? 0.16f : (std::fabs(x) < 50 && z > -80 ? 0.05f : 0.09f);
+            map.height[k] = kLawnY + (z < -100.0f ? 0.16f : (std::fabs(x) < 50 && z > -80 ? 0.05f : 0.09f));
         });
     }
     for (const survey::Point& t : survey::trees) // longer around tree bases
         stamp(t.x - 1.2f, t.z - 1.2f, t.x + 1.2f, t.z + 1.2f, [&](size_t k, float x, float z) {
-            if (map.density[k] && (x - t.x) * (x - t.x) + (z - t.z) * (z - t.z) < 1.44f) map.height[k] = 0.18f;
+            if (map.density[k] && (x - t.x) * (x - t.x) + (z - t.z) * (z - t.z) < 1.44f) map.height[k] = kLawnY + 0.18f;
         });
     auto clear = [&](const Outline& line, float width) {
         const float h = width * 0.5f;
@@ -1227,20 +1308,24 @@ void Planting(Builder& b)
     const Look leaf[kTreeKinds] = { { M_LEAF, { 0.52f, 0.52f, 0.50f }, 0.6f }, { M_LEAF, { 0.42f, 0.46f, 0.50f }, 0.6f },
                                     { M_LEAF, { 0.62f, 0.56f, 0.42f }, 0.6f }, { M_LEAF, { 0.66f, 0.62f, 0.46f }, 0.6f } };
     constexpr int kSeeds = 2;
-    std::array<Entity, kLodLevels> wood[kTreeKinds][kSeeds], leaves[kTreeKinds][kSeeds];
+    std::array<Entity, kLodLevels> wood[kTreeKinds][kSeeds], leaves[kTreeKinds][kSeeds], tips[kTreeKinds][kSeeds];
     for (int k = 0; k < kTreeKinds; ++k)
         for (int v = 0; v < kSeeds; ++v)
         {
-            MeshData w[kLodLevels], l[kLodLevels];
+            MeshData w[kLodLevels], l[kLodLevels], n[kLodLevels];
             for (int level = 0; level < kLodLevels; ++level)
             {
                 TreeMesh t = MakeTree(k, 41u + (uint32_t)(k * 7 + v), level, !b.high);
                 w[level] = std::move(t.wood);
                 l[level] = std::move(t.leaves);
+                n[level] = std::move(t.tips);
             }
             wood[k][v] = Levels(b, w);
             leaves[k][v] = Levels(b, l);
+            tips[k][v] = Levels(b, n);
         }
+    Look tip[kTreeKinds];
+    for (int k = 0; k < kTreeKinds; ++k) tip[k] = { M_LEAF, { leaf[k].tint.x * 1.45f, leaf[k].tint.y * 1.3f, leaf[k].tint.z * 0.8f }, 0.6f };
     Rng r{ 77u };
     for (const survey::Point& t : survey::trees)
     {
@@ -1255,6 +1340,7 @@ void Planting(Builder& b)
         const V3 p(t.x, 0, t.z);
         Detailed(b, wood[kind][v], kind == 3 ? birchBark : bark, p, yaw, scale, level, 32.0f, 85.0f);
         Detailed(b, leaves[kind][v], leaf[kind], p, yaw, scale, level, 32.0f, 85.0f);
+        Detailed(b, tips[kind][v], tip[kind], p, yaw, scale, level, 32.0f, 85.0f);
         if (std::fabs(t.x) < 101 && t.z > -174 && t.z < 137) b.Post(t.x, t.z, 0.5f * scale, 0, 4);
     }
 
@@ -1267,6 +1353,7 @@ void Planting(Builder& b)
         const float yaw = r.R(0, 6.28f), scale = r.R(0.8f, 1.15f);
         b.Instance(wood[kind][0][2], bark, at, yaw, scale, 0, false);
         b.Instance(leaves[kind][0][2], leaf[kind], at, yaw, scale, 0, false);
+        b.Instance(tips[kind][0][2], tip[kind], at, yaw, scale, 0, false);
     }
 
     // Clipped hedges with a leafy surface.

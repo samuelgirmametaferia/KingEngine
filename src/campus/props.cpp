@@ -22,10 +22,10 @@ struct Species
 };
 
 const Species kSpecies[kTreeKinds] = {
-    { 3.6f, 0.30f, 7, 3.6f, 0.75f, V3(4.3f, 3.4f, 4.3f), 7.3f, 0.125f, 0.85f, 36 }, // plane: broad and open
-    { 2.8f, 0.34f, 8, 3.2f, 0.55f, V3(4.0f, 3.0f, 4.0f), 6.0f, 0.115f, 0.95f, 40 }, // oak: low and dense
-    { 3.0f, 0.24f, 9, 2.4f, 1.10f, V3(2.9f, 4.1f, 2.9f), 7.1f, 0.105f, 0.78f, 38 }, // linden: upright oval
-    { 4.2f, 0.17f, 6, 1.9f, 1.35f, V3(2.2f, 3.3f, 2.2f), 7.2f, 0.090f, 0.62f, 26 }, // birch: slight
+    { 3.6f, 0.30f, 7, 3.6f, 0.75f, V3(4.3f, 3.4f, 4.3f), 7.3f, 0.082f, 0.74f, 60 }, // plane: broad and open
+    { 2.8f, 0.34f, 8, 3.2f, 0.55f, V3(4.0f, 3.0f, 4.0f), 6.0f, 0.078f, 0.82f, 66 }, // oak: low and dense
+    { 3.0f, 0.24f, 9, 2.4f, 1.10f, V3(2.9f, 4.1f, 2.9f), 7.1f, 0.072f, 0.68f, 60 }, // linden: upright oval
+    { 4.2f, 0.17f, 6, 1.9f, 1.35f, V3(2.2f, 3.3f, 2.2f), 7.2f, 0.062f, 0.54f, 42 }, // birch: slight
 };
 
 V3 RandomUnit(Rng& r)
@@ -54,25 +54,18 @@ void Limb(MeshData* wood, V3 a, V3 b, float r0, float r1, float lift, int segmen
     if (along) *along = pts;
 }
 
-// A leaf folded along its midrib with a drooping tip: the fold catches the light.
-void CurvedLeaf(MeshData& m, V3 c, V3 along, V3 across, V3 n)
+// A small leaf folded along its midrib: two triangles, seen from both sides.
+void FoldedLeaf(MeshData& m, V3 c, V3 along, V3 across, V3 n)
 {
-    const V3 up = normalize(cross(across, along));
-    const V3 lift = (dot(up, n) < 0 ? up * -1.0f : up) * (length(across) * 0.55f);
-    const V3 base = c - along, tip = c + along - lift * 0.9f;
-    const V3 left = c - across + lift, right = c + across + lift;
-    const V3 na = normalize(n - normalize(across) * 0.35f), nb = normalize(n + normalize(across) * 0.35f);
-    const uint32_t i = m.Vert(base, n);
-    m.Vert(left, na);
-    m.Vert(tip, n);
-    m.Vert(right, nb);
-    m.Vert(c, n);
-    const uint32_t tris[12] = { 0, 1, 4, 1, 2, 4, 4, 2, 3, 0, 4, 3 };
-    for (int t = 0; t < 12; t += 3)
-    {
-        m.idx.insert(m.idx.end(), { i + tris[t], i + tris[t + 1], i + tris[t + 2] });
-        m.idx.insert(m.idx.end(), { i + tris[t], i + tris[t + 2], i + tris[t + 1] });
-    }
+    V3 face = normalize(cross(across, along));
+    if (dot(face, n) < 0) face = face * -1.0f;
+    const V3 lift = face * (length(across) * 0.45f);
+    const uint32_t i = m.Vert(c - along, n);
+    m.Vert(c - across + lift, n);
+    m.Vert(c + along, n);
+    m.Vert(c + across + lift, n);
+    for (uint32_t k : { 0u, 1u, 2u, 0u, 2u, 3u }) m.idx.push_back(i + k);
+    for (uint32_t k : { 0u, 2u, 1u, 0u, 3u, 2u }) m.idx.push_back(i + k);
 }
 } // namespace
 
@@ -134,26 +127,31 @@ TreeMesh MakeTree(int kind, uint32_t seed, int level, bool low)
     }
 
     // Leaves: the same clusters at every level, with fewer and larger leaves further off.
-    const int per = level == 0 ? (low ? 20 : 60) : level == 1 ? (low ? 8 : 13) : 3;
-    const float size = sp.leaf * (level == 0 ? (low ? 1.7f : 1.0f) : level == 1 ? (low ? 2.6f : 2.15f) : 4.3f);
+    const int per = level == 0 ? (low ? 34 : 112) : level == 1 ? (low ? 12 : 30) : 7;
+    const float size = sp.leaf * (level == 0 ? (low ? 1.75f : 1.0f) : level == 1 ? (low ? 2.9f : 1.85f) : 3.6f);
     Rng leaf{ seed * 977u + 5u };
     for (V3 c : clusters)
     {
+        // No stray tufts: anything well outside the crown is drawn back into it.
+        const V3 q((c.x - centre.x) / sp.crown.x, (c.y - centre.y) / sp.crown.y, (c.z - centre.z) / sp.crown.z);
+        if (length(q) > 1.05f) c = centre + (c - centre) * (1.05f / length(q));
         c.y = max(c.y, sp.trunk + 1.1f); // nobody walks into the foliage
-        const float cr = sp.cluster * leaf.R(0.75f, 1.15f);
+        const float cr = sp.cluster * leaf.R(0.72f, 1.2f);
+        // Outer and upper clusters are mostly the paler new growth.
+        const V3 rel((c.x - centre.x) / sp.crown.x, (c.y - centre.y) / sp.crown.y, (c.z - centre.z) / sp.crown.z);
+        MeshData& into = length(rel) * 0.6f + rel.y * 0.4f + leaf.R(-0.35f, 0.35f) > 0.62f ? out.tips : out.leaves;
         for (int i = 0; i < per; ++i)
         {
-            const V3 o = RandomUnit(leaf) * std::sqrt(leaf.R(0.05f, 1.0f));
-            const V3 p = c + V3(o.x, o.y * 0.65f, o.z) * cr;
-            // Shade with the crown's shape, not the leaf's, for soft volume.
-            const V3 n = normalize(normalize(p - centre) * 0.85f + o * 0.45f + V3(0, 0.3f, 0));
-            const V3 along = normalize(V3(leaf.R(-1, 1), leaf.R(-0.8f, 0.3f), leaf.R(-1, 1)));
-            const V3 across = normalize(cross(along, normalize(n + RandomUnit(leaf) * 0.7f)));
-            const float s = size * leaf.R(0.78f, 1.22f);
-            if (level == 0)
-                CurvedLeaf(out.leaves, p, along * s, across * (s * 0.58f), n);
-            else
-                out.leaves.Leaf(p, along * s, across * (s * 0.62f), n);
+            const V3 o = RandomUnit(leaf) * std::sqrt(leaf.R(0.03f, 1.0f));
+            const V3 p = c + V3(o.x, o.y * 0.7f, o.z) * cr;
+            // Normals point out from the crown, so it shades as one soft volume.
+            const V3 d = p - centre;
+            const V3 outward = normalize(V3(d.x / (sp.crown.x * sp.crown.x), d.y / (sp.crown.y * sp.crown.y), d.z / (sp.crown.z * sp.crown.z)));
+            const V3 n = normalize(outward + o * 0.3f + V3(0, 0.25f, 0));
+            const V3 along = normalize(V3(leaf.R(-1, 1), leaf.R(-0.9f, 0.4f), leaf.R(-1, 1)));
+            const V3 across = normalize(cross(along, normalize(n + RandomUnit(leaf) * 1.1f)));
+            const float s = size * leaf.R(0.72f, 1.28f);
+            FoldedLeaf(into, p, along * s, across * (s * 0.6f), n);
         }
     }
     return out;
