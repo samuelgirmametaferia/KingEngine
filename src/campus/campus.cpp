@@ -57,10 +57,13 @@ public:
     bool high;
     std::map<std::tuple<int, int, int>, std::pair<MeshData, Look>> merged; // (look, cell)
 
-    // Static geometry is merged per material and per 48 m cell so culling still works.
+    // Static geometry is merged per material and per cell: 110 m around the court so that culling
+    // still works, one coarse cell per quadrant beyond it, where draw calls matter more.
     MeshData& Static(const Look& look, float x, float z)
     {
-        const int cell = (int)std::floor(x / 48.0f + 0.5f) * 1000 + (int)std::floor(z / 48.0f);
+        const bool near = std::fabs(x) < 165.0f && z > -125.0f && z < 205.0f;
+        const int cell = near ? (int)std::floor(x / 110.0f + 0.5f) * 1000 + (int)std::floor((z + 15.0f) / 110.0f)
+                              : 100000 + (x < 0 ? 0 : 1) * 1000 + (z < 40.0f ? 0 : 1);
         const int key = look.id * 1000000 + (int)(look.tint.x * 255) * 1000 + (int)(look.tint.z * 255);
         auto& slot = merged[{ key, cell, 0 }];
         slot.second = look;
@@ -269,7 +272,7 @@ BayMeshes MakeBay(Builder& b)
 
     // Upper storeys: one tall recessed window bay with two spandrels.
     WallWithHole(stone, -w, w, 5.1f, 17.2f, -1.28f, 1.28f, 5.9f, 16.3f, 0.0f, 0.55f);
-    Moulding(trim, -1.45f, 1.45f, { { 0.0f, 16.3f }, { 0.12f, 16.34f }, { 0.12f, 16.52f }, { 0.20f, 16.60f }, { 0.0f, 16.66f } });
+    trim.Sweep({ { -1.45f, 0.1f }, { -1.45f, 0.0f }, { 1.45f, 0.0f }, { 1.45f, 0.1f } }, { { 0.0f, 16.3f }, { 0.12f, 16.34f }, { 0.12f, 16.52f }, { 0.20f, 16.60f }, { 0.0f, 16.66f } }, false);
     trim.Box({ -1.45f, 5.72f, -0.18f }, { 1.45f, 5.9f, 0.0f });
     glass.Quad({ -1.28f, 5.9f, 0.53f }, { 1.28f, 5.9f, 0.53f }, { 1.28f, 16.3f, 0.53f }, { -1.28f, 16.3f, 0.53f }, { 0, 0, -1 });
     const float floors[4] = { 5.9f, 9.25f, 12.75f, 16.3f };
@@ -397,10 +400,10 @@ std::vector<Entity> MakeColumn(Builder& b)
             const float z = (float)face * 0.86f;
             // Disc behind the spiral.
             const uint32_t c = m.Vert({ cx, cy, z }, { 0, 0, (float)face });
-            for (int i = 0; i <= 24; ++i)
+            for (int i = 0; i <= 20; ++i) // the same ring as the bolster's end
             {
-                const float t = 6.2831853f * (float)i / 24.0f;
-                m.Vert({ cx + 0.55f * std::cos(t), cy + 0.55f * std::sin(t), z }, { 0, 0, (float)face });
+                const float t = 6.2831853f * (float)i / 20.0f;
+                m.Vert({ cx + 0.52f * std::cos(t), cy + 0.52f * std::sin(t), z }, { 0, 0, (float)face });
                 if (i) m.Tri(c, c + i, c + i + 1);
             }
             // Raised spiral fillet, winding outward from the eye.
@@ -491,7 +494,7 @@ void Stroke(MeshData& m, const std::vector<V3>& line, float half, float depth)
 // Sets text centred on centreX with its baseline at y, `span` metres wide.
 void Lettering(MeshData& m, const char* text, float centreX, float y, float z, float height, float span, float depth)
 {
-    const float half = height * 0.072f, gap = 0.30f, space = 0.52f; // in cap heights
+    const float half = height * 0.052f, gap = 0.48f, space = 0.95f; // in cap heights
     float total = -gap;
     for (const char* p = text; *p; ++p)
     {
@@ -923,7 +926,7 @@ void BuildingTen(Builder& b)
         const float x = -21.85f + 0.406f * (float)i;
         b.Static(kTrim, x, front).Box({ x, y + 3.22f, front - 0.72f }, { x + 0.22f, y + 3.55f, front - 0.34f }, 1 | 2 | 8 | 32);
     }
-    Lettering(b.Static(kLetter, 0, front), "MASSACHVSETTS INSTITVTE OF TECHNOLOGY", 0.0f, y + 1.47f, front - 0.04f - 0.09f, 1.30f, 40.5f, 0.09f);
+    Lettering(b.Static(kLetter, 0, front), "MASSACHVSETTS INSTITVTE OF TECHNOLOGY", 0.0f, y + 1.53f, front - 0.04f - 0.09f, 1.15f, 42.4f, 0.09f);
 
     // Stepped attic. Heights of the drum and rings below are the surveyed ones.
     Block(b, -23.0f, 23.0f, 68.6f, 118.2f, 21.0f, 27.2f, 0.75f);
