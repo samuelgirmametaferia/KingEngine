@@ -640,6 +640,20 @@ static int RunApp(const king::demo::AppOptions& options, HINSTANCE hInstance, in
         king::demo::DemoScene* demo = worlds[current].demo.get();
         demo->Update(scene, sceneSeconds);
         syncLook();
+        // A recording can move steadily instead, to check for flicker under motion.
+        if (recording && options.drift)
+        {
+            king::Camera* c = nullptr;
+            king::Transform* ct = nullptr;
+            if (primaryCamera(&c, &ct))
+            {
+                const float n = frameIndex > kRecordWarmup ? (float)(frameIndex - kRecordWarmup) : 0.0f;
+                ct->position = king::Float3{ options.cameraPosition.x + options.driftX * n, options.cameraPosition.y,
+                                             options.cameraPosition.z + options.driftZ * n };
+                c->SetPosition(ct->position);
+                SetYawPitch(*c, options.cameraYaw + options.driftYaw * n, options.cameraPitch);
+            }
+        }
 
         if (stressTest && spheres)
             spheres->GrowStressGrid(scene, stressCurrentTarget);

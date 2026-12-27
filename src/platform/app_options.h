@@ -30,6 +30,8 @@ struct AppOptions
     Float3 cameraPosition{};
     float cameraYaw = 0.0f; // radians
     float cameraPitch = 0.0f; // radians, positive looks down
+    bool drift = false;       // recording: move the --camera steadily each frame
+    float driftX = 0.0f, driftZ = 0.0f, driftYaw = 0.0f; // metres and radians
 };
 
 inline void PrintScenes()
@@ -52,6 +54,7 @@ inline void PrintHelp()
                 "  --open FILE           open a file in the scene (campus: a .hdr sky)\n"
                 "  --screenshot FILE     write one PNG and exit\n"
                 "  --record DIR          write the fly-through as numbered PNGs at 60 fps\n"
+                "  --drift x,z,yaw       with --record and --camera: move this far per frame\n"
                 "  --frames N            frames before the screenshot, or to record\n"
                 "  --ui                  include the panel in captures\n"
                 "  --bench N             time N frames without v-sync and exit\n"
@@ -97,6 +100,19 @@ inline bool ParseOptions(const std::vector<std::string>& args, AppOptions& out)
             out.frames = static_cast<uint32_t>(std::strtoul(value, nullptr, 10));
         else if (value && name == "--bench")
             out.bench = static_cast<uint32_t>(std::strtoul(value, nullptr, 10));
+        else if (value && name == "--drift")
+        {
+            float x, z, yaw;
+            if (std::sscanf(value, "%f,%f,%f", &x, &z, &yaw) != 3)
+            {
+                std::printf("--drift wants x,z,yaw\n");
+                return false;
+            }
+            out.drift = true;
+            out.driftX = x;
+            out.driftZ = z;
+            out.driftYaw = yaw * (3.14159265f / 180.0f);
+        }
         else if (value && name == "--camera")
         {
             float x, y, z, yaw, pitch;
