@@ -1,0 +1,113 @@
+#pragma once
+
+#include "../cinematic.h"
+#include "fullscreen_pass_d3d11.h"
+#include "render_device_d3d11.h"
+
+#include "../../math/types.h"
+#include "../shader.h"
+
+#include <d3d11.h>
+
+#include <functional>
+#include <string>
+
+namespace king::render::d3d11
+{
+
+// Frame graph for CinematicSettings. The render system owns the geometry and hands
+// over callbacks that draw it; this owns the targets and every screen space pass.
+//
+//   mirrored view -> depth prepass -> ambient occlusion -> lighting -> volumetrics
+//   -> temporal antialiasing -> bloom -> exposure -> tone map
+class CinematicD3D11
+{
+public:
+    struct View
+    {
+        Mat4x4 viewProj;
+        Float3 position;
+    };
+
+    struct Frame
+    {
+        View view;
+        ID3D11Buffer* lightCB = nullptr;
+        ID3D11ShaderResourceView* shadowMap = nullptr;
+        ID3D11SamplerState* shadowSampler = nullptr;
+        ID3D11VertexShader* surfaceVS = nullptr;
+        ID3D11InputLayout* surfaceLayout = nullptr;
+        // Writes the camera constants (b0) for a view.
+        std::function<void(const View&)> setCamera;
+        // Draws the scene as seen by the camera, or its mirrored counterpart.
+        std::function<void()> drawScene;
+        std::function<void()> drawMirrored;
+    };
+
+    CinematicD3D11() = default;
+    ~CinematicD3D11() { Shutdown(); }
+    CinematicD3D11(const CinematicD3D11&) = delete;
+    CinematicD3D11& operator=(const CinematicD3D11&) = delete;
+
+    bool Initialize(RenderDeviceD3D11& device, king::ShaderCache& cache, const std::wstring& shaderDir);
+    void Shutdown();
+
+    // Which mirror the camera can see, or -1. Call before building the mirrored draw list.
+    static int VisibleMirror(const CinematicSettings& settings, const Mat4x4& viewProj);
+    static View Mirrored(const View& view, float height);
+
+    void Render(RenderDeviceD3D11& device, const CinematicSettings& settings, const Frame& frame);
+
+    // Forget history after a cut so the first frame is not smeared.
+    void ResetHistory() { mHistoryValid = false; }
+
+private:
+    struct Target
+    {
+        ID3D11Texture2D* texture = nullptr;
+        ID3D11RenderTargetView* rtv = nullptr;
+        ID3D11ShaderResourceView* srv = nullptr;
+        ID3D11DepthStencilView* dsv = nullptr;
+        uint32_t width = 0;
+        uint32_t height = 0;
+        void Release();
+    };
+
+    static constexpr int kBloomLevels = 6;
+
+    bool EnsureTargets(RenderDeviceD3D11& device, const CinematicSettings& settings);
+    bool Create(ID3D11Device* device, Target& t, uint32_t w, uint32_t h, DXGI_FORMAT format);
+    bool CreateDepth(ID3D11Device* device, Target& t, uint32_t w, uint32_t h);
+    void UploadSky(ID3D11DeviceContext* ctx, const SkyProbe& sky);
+    void Pass(ID3D11DeviceContext* ctx, const char* entry, const Target& out, float z = 0.0f, float w = 0.0f,
+              const Target* source = nullptr, bool additive = false);
+    void SetPass(ID3D11DeviceContext* ctx, float x, float y, float z, float w);
+
+    RenderDeviceD3D11* mDevice = nullptr;
+    king::ShaderCache* mCache = nullptr;
+    std::wstring mSurfacePath;
+    std::wstring mPostPath;
+    FullscreenPassCacheD3D11 mFullscreen;
+
+    ID3D11Buffer* mFrameCB = nullptr;
+    ID3D11Buffer* mPassCB = nullptr;
+    ID3D11SamplerState* mPoint = nullptr;
+    ID3D11SamplerState* mLinear = nullptr;
+    ID3D11SamplerState* mWrap = nullptr;
+    ID3D11DepthStencilState* mDepthEqual = nullptr;
+    ID3D11RasterizerState* mMirrorRaster = nullptr;
+    ID3D11BlendState* mOpaque = nullptr;
+    ID3D11BlendState* mAdditive = nullptr;
+
+    Target mScene, mDepth, mMirror, mMirrorDepth, mAo, mAoBlur, mVolume, mComposite;
+    Target mHistory[2], mBloom[kBloomLevels], mLuminance, mAdapted[2];
+    Target mSkyMap;
+    uint32_t mSkyVersion = 0;
+    uint32_t mQuality = ~0u;
+
+    Mat4x4 mPreviousViewProj;
+    bool mHistoryValid = false;
+    uint32_t mFrameIndex = 0;
+};
+
+} // namespace king::render::d3d11

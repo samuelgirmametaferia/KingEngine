@@ -6,6 +6,7 @@
 #pragma once
 
 #include "../king/ecs/scene.h"
+#include "../king/render/cinematic.h"
 
 #include <cstdint>
 #include <string>
@@ -72,6 +73,25 @@ struct Environment
     std::vector<Level> mips;
 };
 
+// A Radiance .hdr picture as linear floats, row 0 at the top.
+struct HdrImage
+{
+    int width = 0;
+    int height = 0;
+    std::vector<float> rgb;
+    float sunU = 0.5f; // column of the brightest pixel, as a fraction of the width
+    bool Load(const char* path);
+};
+
+// The sky for one time of day, made from two photographed skies (day.hdr and dusk.hdr,
+// turned so their sun matches the scene's) and a gradient model for the hours they do
+// not cover. Either photo may be missing.
+struct SkyBaker
+{
+    HdrImage day, dusk;
+    void Bake(float hours, king::render::SkyProbe& out) const;
+};
+
 Float3 SunDirection(float hours); // toward the sun; negative y at night
 Environment BakeEnvironment(float hours, int width = 128);
 bool BakeEnvironmentFromHdr(const char* path, Environment& out, int width = 128);
@@ -81,9 +101,9 @@ struct Campus
 {
     Quality quality = Quality::High;
 
-    Float3 spawn{ 0.0f, 1.7f, -60.0f }; // eye position
+    Float3 spawn{ 0.0f, 1.7f, -46.4f }; // eye position, at the near end of the pool
     float spawnYawRadians = 0.0f;       // 0 looks toward +Z (the dome)
-    float spawnPitchRadians = 0.16f;    // positive looks up
+    float spawnPitchRadians = 0.075f;   // positive looks up
 
     ReflectionPlane pool;  // primary planar reflection
     ReflectionPlane river; // secondary, only visible looking south

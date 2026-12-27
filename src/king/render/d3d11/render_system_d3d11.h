@@ -8,6 +8,7 @@
 #include "shader_program_d3d11.h"
 #include "texture_manager_d3d11.h"
 #include "post_process_d3d11.h"
+#include "cinematic_d3d11.h"
 
 #include "../../perf/perf_analyzer.h"
 #include "../../perf/gpu_profiler_d3d11.h"
@@ -111,6 +112,10 @@ public:
         uint32_t shadowDebugView = 0;
         // If true, prints shadow-map min/max depth once.
         bool debugShadowReadbackOnce = false;
+
+        // If set, the frame is drawn by the cinematic pipeline instead of the plain
+        // forward and post passes. The pointed-to data must outlive the call.
+        const king::render::CinematicSettings* cinematic = nullptr;
 
         // SSAO
         float ssaoRadius = 0.6f;
@@ -404,6 +409,7 @@ private:
     ID3D11InputLayout* mInputLayout = nullptr;
 
     PostProcessD3D11 mPost;
+    std::unique_ptr<CinematicD3D11> mCinematic; // created on first use
 
     ID3D11Buffer* mCameraCB = nullptr;
     ID3D11Buffer* mLightCB = nullptr;

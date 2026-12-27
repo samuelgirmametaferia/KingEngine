@@ -46,7 +46,7 @@ const Look kGranite{ M_GRANITE, { 0.34f, 0.32f, 0.30f }, 0.7f };
 const Look kPaver{ M_PAVER, { 0.30f, 0.27f, 0.24f }, 0.6f };
 const Look kRoof{ M_ROOF, { 0.16f, 0.16f, 0.17f }, 0.6f };
 const Look kBronze{ M_BRONZE, { 0.23f, 0.14f, 0.07f }, 0.4f };
-const Look kLetter{ M_LETTER, { 0.08f, 0.07f, 0.05f }, 0.6f };
+const Look kLetter{ M_LETTER, { 0.05f, 0.042f, 0.03f }, 0.6f };
 
 class Builder
 {
@@ -437,7 +437,7 @@ void Lettering(MeshData& m, const char* text, float centreX, float y, float z, f
         { 'T', "06462620" },            { 'V', "06202046" },
     };
     const int len = (int)std::strlen(text);
-    const float width = height * 0.62f;
+    const float width = height * 0.60f;
     float x = centreX - advance * (float)len * 0.5f + (advance - width) * 0.5f;
     for (int i = 0; i < len; ++i, x += advance)
     {
@@ -460,7 +460,7 @@ void Lettering(MeshData& m, const char* text, float centreX, float y, float z, f
             const V3 a(x + s[k] / 4.0f * width, y + s[k + 1] / 6.0f * height, z);
             const V3 c(x + s[k + 2] / 4.0f * width, y + s[k + 3] / 6.0f * height, z);
             const V3 d = normalize(c - a);
-            const V3 p(-d.y * height * 0.055f, d.x * height * 0.055f, 0);
+            const V3 p(-d.y * height * 0.068f, d.x * height * 0.068f, 0);
             const V3 e = d * (height * 0.04f);
             m.Quad(a - e + p, c + e + p, c + e - p, a - e - p, { 0, 0, -1 });
         }
@@ -534,7 +534,7 @@ void BuildingTen(Builder& b, const Facades& f)
         const float x = -20.2f + 0.406f * (float)i + 0.05f;
         b.Static(kTrim, x, front).Box({ x, y + 3.22f, front - 0.72f }, { x + 0.22f, y + 3.55f, front - 0.34f }, 1 | 2 | 8 | 32);
     }
-    Lettering(b.Static(kLetter, 0, front), "MASSACHVSETTS INSTITVTE OF TECHNOLOGY", 0.0f, y + 1.62f, front - 0.052f, 1.0f, 0.86f);
+    Lettering(b.Static(kLetter, 0, front), "MASSACHVSETTS INSTITVTE OF TECHNOLOGY", 0.0f, y + 1.49f, front - 0.052f, 1.24f, 0.98f);
 
     // Side pavilions: four bays each side, with a matching upper storey.
     f.Run(b, { -37.8f, 0, 67.2f }, 0.0f, 4);
@@ -1103,7 +1103,7 @@ void Campus::Build(Scene& scene, Quality q)
     SetTimeOfDay(scene, 15.8f);
 
     flythrough = {
-        { 0.0f, { 0.0f, 1.3f, -58.0f }, { 0.0f, 14.0f, 66.0f }, 58 },
+        { 0.0f, { 0.0f, 1.5f, -51.0f }, { 0.0f, 13.0f, 66.0f }, 58 },
         { 7.0f, { -0.5f, 1.6f, -40.0f }, { 0.0f, 19.0f, 75.0f }, 55 },
         { 14.0f, { -14.0f, 2.2f, -16.0f }, { 2.0f, 17.0f, 70.0f }, 55 },
         { 21.0f, { -16.5f, 6.0f, 20.0f }, { 2.0f, 16.0f, 68.0f }, 55 },

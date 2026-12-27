@@ -13,13 +13,28 @@ using shading::float3;
 
 Float3 SunDirection(float hours)
 {
-    // Cambridge, MA (42.36 N), solar time, late March / mid September declination.
+    // An art directed path rather than astronomy. The real equinox sun sets due west and
+    // would leave the whole court in the west wing's shadow; here the low sun swings to
+    // the south so golden hour lights the facade and throws long shadows up the lawn.
+    struct Key
+    {
+        float hour, azimuth, elevation; // degrees; azimuth from south toward west
+    };
+    static const Key keys[] = {
+        { 0.0f, 180.0f, -40.0f }, { 5.0f, -95.0f, -10.0f }, { 6.5f, -70.0f, 4.0f }, { 9.0f, -45.0f, 28.0f }, { 12.0f, -8.0f, 49.0f },
+        { 15.8f, 34.0f, 34.0f },  { 17.5f, 13.0f, 14.0f },  { 18.3f, 34.0f, 4.0f },  { 18.9f, 52.0f, -4.5f }, { 19.8f, 75.0f, -11.0f },
+        { 21.0f, 100.0f, -24.0f }, { 24.0f, 180.0f, -40.0f },
+    };
+    hours -= 24.0f * std::floor(hours / 24.0f);
+    size_t i = 0;
+    while (keys[i + 1].hour < hours) ++i;
+    const float t = (hours - keys[i].hour) / (keys[i + 1].hour - keys[i].hour);
     const float d2r = 3.14159265f / 180.0f;
-    const float lat = 42.36f * d2r, dec = 2.0f * d2r, h = (hours - 12.0f) * 15.0f * d2r;
-    const float east = -std::cos(dec) * std::sin(h);
-    const float north = std::cos(lat) * std::sin(dec) - std::sin(lat) * std::cos(dec) * std::cos(h);
-    const float up = std::sin(lat) * std::sin(dec) + std::cos(lat) * std::cos(dec) * std::cos(h);
-    return { east, up, north };
+    float a0 = keys[i].azimuth, a1 = keys[i + 1].azimuth;
+    if (a1 - a0 > 180.0f) a1 -= 360.0f;
+    if (a0 - a1 > 180.0f) a1 += 360.0f;
+    const float az = (a0 + (a1 - a0) * t) * d2r, el = (keys[i].elevation + (keys[i + 1].elevation - keys[i].elevation) * t) * d2r;
+    return { -std::sin(az) * std::cos(el), std::sin(el), -std::cos(az) * std::cos(el) };
 }
 
 namespace
@@ -137,7 +152,7 @@ Environment BakeEnvironment(float hours, int width)
     }, width);
 }
 
-bool BakeEnvironmentFromHdr(const char* path, Environment& out, int width)
+bool HdrImage::Load(const char* path)
 {
     FILE* f = std::fopen(path, "rb");
     if (!f) return false;
@@ -171,13 +186,39 @@ bool BakeEnvironmentFromHdr(const char* path, Environment& out, int width)
     }
     std::fclose(f);
     if (!ok) return false;
+    width = w;
+    height = h;
+    rgb.resize((size_t)w * h * 3);
+    for (size_t i = 0; i < (size_t)w * h; ++i)
+    {
+        const unsigned char* p = &rgbe[i * 4];
+        const float s = p[3] ? std::ldexp(1.0f, (int)p[3] - 136) : 0.0f;
+        for (int c = 0; c < 3; ++c) rgb[i * 3 + c] = std::min(p[c] * s, 64.0f);
+    }
+    float brightest = -1.0f;
+    for (size_t i = 0; i < (size_t)w * h / 2; ++i)
+    {
+        const unsigned char* p = &rgbe[i * 4];
+        const float l = p[3] ? std::ldexp((float)p[0] + p[1] + p[2], (int)p[3] - 136) : 0.0f;
+        if (l > brightest)
+        {
+            brightest = l;
+            sunU = ((float)(i % w) + 0.5f) / (float)w;
+        }
+    }
+    return true;
+}
+
+bool BakeEnvironmentFromHdr(const char* path, Environment& out, int width)
+{
+    HdrImage image;
+    if (!image.Load(path)) return false;
     out = Bake([&](float3 d) {
         float u = std::atan2(d.x, -d.z) / 6.2831853f + 0.5f;
         float v = std::acos(std::max(-1.0f, std::min(1.0f, d.y))) / 3.14159265f;
-        const int x = std::min(w - 1, std::max(0, (int)(u * w))), y = std::min(h - 1, std::max(0, (int)(v * h)));
-        const unsigned char* p = &rgbe[((size_t)y * w + x) * 4];
-        const float s = p[3] ? std::ldexp(1.0f, (int)p[3] - 136) : 0.0f;
-        return float3(std::min(p[0] * s, 64.0f), std::min(p[1] * s, 64.0f), std::min(p[2] * s, 64.0f));
+        const int x = std::min(image.width - 1, std::max(0, (int)(u * image.width))), y = std::min(image.height - 1, std::max(0, (int)(v * image.height)));
+        const float* p = &image.rgb[((size_t)y * image.width + x) * 3];
+        return float3(p[0], p[1], p[2]);
     }, width);
     return true;
 }

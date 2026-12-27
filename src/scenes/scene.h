@@ -13,6 +13,11 @@
 #include <memory>
 #include <string>
 
+namespace king::ui
+{
+class Overlay;
+}
+
 namespace king::demo
 {
 
@@ -21,6 +26,12 @@ struct SceneOptions
     bool stressTest = false;
     uint32_t sphereCount = 260;
     bool animate = true;
+
+    // From the command line.
+    std::string quality;    // low, medium or high; empty picks the platform default
+    std::string off;        // comma separated effect names to start switched off
+    bool fixedCamera = false; // --camera was given: hold it until the user moves
+    bool fly = false;       // start the fly-through
 };
 
 class DemoScene
@@ -45,6 +56,18 @@ public:
     virtual void ConstrainCamera(Float3&) const {}
 
     virtual float MoveSpeed(bool fast) const { return fast ? 10.0f : 4.0f; }
+
+    // Adds this scene's controls to the overlay.
+    virtual void BuildUi(Scene&, ui::Overlay&) {}
+
+    // Files the scene can open at run time: a description such as "Radiance sky" and
+    // extension ("hdr"). Null when there are none.
+    virtual const char* FileKind() const { return nullptr; }
+    virtual const char* FileExtension() const { return nullptr; }
+    virtual bool OpenFile(Scene&, const std::string& /*path*/) { return false; }
+
+    // Length of the fly-through in seconds, zero when the scene has none.
+    virtual float FlythroughSeconds() const { return 0.0f; }
 };
 
 // Returns null when the name is unknown or the scene is not part of this build.
