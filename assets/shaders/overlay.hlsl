@@ -1,4 +1,4 @@
-// Flat coloured quads and bitmap text for the in-engine controls (see king/ui/overlay.cpp).
+// Flat coloured quads and text for the in-engine controls (see king/ui/overlay.cpp).
 
 cbuffer ScreenCB : register(b0)
 {
@@ -6,7 +6,7 @@ cbuffer ScreenCB : register(b0)
 };
 
 Texture2D<float4> gFont : register(t0);
-SamplerState gPoint : register(s0);
+SamplerState gSmooth : register(s0);
 
 struct UiIn
 {
@@ -33,7 +33,9 @@ UiOut VSMain(UiIn v)
 
 float4 PSMain(UiOut i) : SV_TARGET
 {
-    float coverage = i.uv.x < 0.0f ? 1.0f : gFont.SampleLevel(gPoint, i.uv, 0.0f).r;
+    float coverage = 1.0f;
+    // Blending is linear, which fattens light text on dark; the power thins it back.
+    if (i.uv.x >= 0.0f) coverage = pow(gFont.Sample(gSmooth, i.uv).r, 1.35f);
     // The back buffer blends in linear space.
     return float4(pow(i.color.rgb, float3(2.2f, 2.2f, 2.2f)), i.color.a * coverage);
 }

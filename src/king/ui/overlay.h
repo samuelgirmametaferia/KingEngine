@@ -1,5 +1,5 @@
 // A small immediate mode control panel: text, buttons, toggles and a slider, drawn
-// with a built-in bitmap font. Widgets are declared every frame between Begin and End.
+// with a built-in anti-aliased font. Widgets are declared every frame between Begin and End.
 #pragma once
 
 #include "../render/shader.h"
@@ -56,6 +56,7 @@ private:
 
     void Quad(float x, float y, float w, float h, uint32_t rgba, int glyph = -1);
     void Write(float x, float y, const char* text, uint32_t rgba);
+    float TextWidth(const char* text) const;
     bool Hit(float x, float y, float w, float h) const;
     // Claims the next cell of the current row.
     void Cell(float height, float gap, float& x, float& y, float& width);
