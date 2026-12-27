@@ -18,6 +18,19 @@ struct P2
     float a, b;
 };
 
+struct Rng
+{
+    uint32_t s;
+    float F() // [0,1)
+    {
+        s ^= s << 13;
+        s ^= s >> 17;
+        s ^= s << 5;
+        return (float)(s >> 8) * (1.0f / 16777216.0f);
+    }
+    float R(float a, float b) { return a + (b - a) * F(); }
+};
+
 struct MeshData
 {
     struct Vtx
@@ -87,6 +100,56 @@ struct MeshData
                 const V3 n(ct * nr, ny, st * nr);
                 Vert(c + V3(ct * r0, y0, st * r0), n);
                 Vert(c + V3(ct * r1, y1, st * r1), n);
+            }
+            for (int s = 0; s < segs; ++s)
+            {
+                const uint32_t i = base + (uint32_t)s * 2;
+                Tri(i, i + 2, i + 3);
+                Tri(i, i + 3, i + 1);
+            }
+        }
+    }
+
+    // As Lathe, but shallow joints in the profile are shaded smooth; sharp ones stay crisp.
+    // flutes > 0 ripples the radius by `depth` around the axis.
+    void SmoothLathe(V3 c, const std::vector<P2>& profile, int segs, int flutes = 0, float depth = 0.0f)
+    {
+        using namespace shading;
+        if (profile.size() < 2) return;
+        std::vector<P2> face(profile.size() - 1); // outward normal per segment (radial, up)
+        for (size_t k = 0; k + 1 < profile.size(); ++k)
+        {
+            float nr = profile[k + 1].b - profile[k].b, ny = -(profile[k + 1].a - profile[k].a);
+            const float l = std::sqrt(nr * nr + ny * ny);
+            face[k] = l > 1e-6f ? P2{ nr / l, ny / l } : P2{ 1.0f, 0.0f };
+        }
+        auto joint = [&](size_t seg, size_t other) {
+            const P2 a = face[seg], b = face[other];
+            if (a.a * b.a + a.b * b.b < 0.55f) return a;
+            const float x = a.a + b.a, y = a.b + b.b, l = std::sqrt(x * x + y * y);
+            return P2{ x / l, y / l };
+        };
+        for (size_t k = 0; k + 1 < profile.size(); ++k)
+        {
+            const P2 n0 = joint(k, k ? k - 1 : k), n1 = joint(k, k + 2 < profile.size() ? k + 1 : k);
+            const uint32_t base = (uint32_t)v.size();
+            for (int s = 0; s <= segs; ++s)
+            {
+                const float t = 6.2831853f * (float)s / (float)segs;
+                const float ct = std::cos(t), st = std::sin(t);
+                float ripple = 0.0f, slope = 0.0f;
+                if (flutes > 0)
+                {
+                    ripple = depth * std::cos(t * (float)flutes);
+                    slope = -depth * (float)flutes * std::sin(t * (float)flutes);
+                }
+                auto put = [&](const P2& p, const P2& n) {
+                    const float r = p.a > 0.001f ? p.a + ripple : 0.0f;
+                    const float tangent = r > 0.001f ? slope / r : 0.0f;
+                    Vert(c + V3(ct * r, p.b, st * r), normalize(V3((ct + st * tangent) * n.a, n.b, (st - ct * tangent) * n.a)));
+                };
+                put(profile[k], n0);
+                put(profile[k + 1], n1);
             }
             for (int s = 0; s < segs; ++s)
             {
