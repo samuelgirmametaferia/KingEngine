@@ -102,6 +102,7 @@ enum D3D11_QUERY { D3D11_QUERY_TIMESTAMP = 2, D3D11_QUERY_TIMESTAMP_DISJOINT = 3
 enum { D3D11_ASYNC_GETDATA_DONOTFLUSH = 0x1 };
 
 struct D3D11_VIEWPORT { FLOAT TopLeftX, TopLeftY, Width, Height, MinDepth, MaxDepth; };
+typedef RECT D3D11_RECT;
 struct D3D11_BOX { UINT left, top, front, right, bottom, back; };
 struct D3D11_BUFFER_DESC
 {
@@ -236,6 +237,7 @@ struct ID3D11DeviceContext : ID3D11DeviceChild
     virtual void OMSetDepthStencilState(ID3D11DepthStencilState* state, UINT stencilRef) = 0;
     virtual void RSSetState(ID3D11RasterizerState* state) = 0;
     virtual void RSSetViewports(UINT count, const D3D11_VIEWPORT* viewports) = 0;
+    virtual void RSSetScissorRects(UINT count, const D3D11_RECT* rects) = 0;
     virtual void IASetInputLayout(ID3D11InputLayout* layout) = 0;
     virtual void IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY topology) = 0;
     virtual void IASetVertexBuffers(UINT start, UINT count, ID3D11Buffer* const* buffers, const UINT* strides, const UINT* offsets) = 0;

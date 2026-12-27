@@ -36,6 +36,54 @@ struct FrameData
 };
 static_assert(sizeof(FrameData) % 16 == 0, "FrameData must be 16-byte aligned");
 
+// The part of the screen the water plane covers, padded for the ripple offsets
+// that sample just outside it.
+D3D11_RECT WaterRect(const CinematicSettings::Mirror& m, const Mat4x4& viewProj, uint32_t width, uint32_t height)
+{
+    struct Clip { float x, y, w; };
+    const float corners[4][2] = { { m.boundsMin.x, m.boundsMin.z }, { m.boundsMax.x, m.boundsMin.z },
+                                  { m.boundsMax.x, m.boundsMax.z }, { m.boundsMin.x, m.boundsMax.z } };
+    Clip clip[4];
+    for (int i = 0; i < 4; ++i)
+    {
+        const float x = corners[i][0], y = m.height, z = corners[i][1];
+        const float* e = viewProj.m;
+        clip[i] = { x * e[0] + y * e[4] + z * e[8] + e[12], x * e[1] + y * e[5] + z * e[9] + e[13], x * e[3] + y * e[7] + z * e[11] + e[15] };
+    }
+    float x0 = 1.0f, y0 = 1.0f, x1 = -1.0f, y1 = -1.0f;
+    auto take = [&](const Clip& c) {
+        x0 = std::min(x0, c.x / c.w);
+        x1 = std::max(x1, c.x / c.w);
+        y0 = std::min(y0, c.y / c.w);
+        y1 = std::max(y1, c.y / c.w);
+    };
+    const float nearW = 0.05f;
+    for (int i = 0; i < 4; ++i)
+    {
+        // Keep the part of each edge in front of the eye.
+        const Clip& a = clip[i];
+        const Clip& b = clip[(i + 1) % 4];
+        if (a.w >= nearW)
+            take(a);
+        if ((a.w >= nearW) != (b.w >= nearW))
+        {
+            const float t = (nearW - a.w) / (b.w - a.w);
+            take({ a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, nearW });
+        }
+    }
+    const float pad = (float)height * 0.12f;
+    auto px = [&](float ndc) { return std::clamp((ndc * 0.5f + 0.5f) * (float)width, -pad, (float)width + pad); };
+    auto py = [&](float ndc) { return std::clamp((0.5f - ndc * 0.5f) * (float)height, -pad, (float)height + pad); };
+    D3D11_RECT r{};
+    r.left = (LONG)std::max(px(x0) - pad, 0.0f);
+    r.right = (LONG)std::min(px(x1) + pad, (float)width);
+    r.top = (LONG)std::max(py(y1) - pad, 0.0f);
+    r.bottom = (LONG)std::min(py(y0) + pad, (float)height);
+    r.right = std::max(r.right, r.left);
+    r.bottom = std::max(r.bottom, r.top);
+    return r;
+}
+
 void Set4(float (&v)[4], float x, float y, float z, float w)
 {
     v[0] = x;
@@ -130,6 +178,7 @@ bool CinematicD3D11::Initialize(RenderDeviceD3D11& device, king::ShaderCache& ca
     rd.CullMode = D3D11_CULL_BACK;
     rd.FrontCounterClockwise = FALSE;
     rd.DepthClipEnable = TRUE;
+    rd.ScissorEnable = TRUE; // only what the water can show is drawn
     d->CreateRasterizerState(&rd, &mMirrorRaster);
 
     D3D11_BLEND_DESC blend{};
@@ -545,6 +594,8 @@ void CinematicD3D11::Render(RenderDeviceD3D11& device, const CinematicSettings& 
         ctx->OMSetRenderTargets(1, &mMirror.rtv, mMirrorDepth.dsv);
         const D3D11_VIEWPORT vp{ 0.0f, 0.0f, (float)mMirror.width, (float)mMirror.height, 0.0f, 1.0f };
         bindSurface(vp, mMirrorRaster, device.DSS(), psMirror);
+        const D3D11_RECT rect = WaterRect(s.mirrors[mirror], view.viewProj, mMirror.width, mMirror.height);
+        ctx->RSSetScissorRects(1, &rect);
         ctx->PSSetShaderResources(12, 1, &mSkyMap.srv);
         ctx->PSSetShaderResources(4, 1, &mStarSRV);
         ctx->PSSetShaderResources(6, 3, mMaterialSRV);
