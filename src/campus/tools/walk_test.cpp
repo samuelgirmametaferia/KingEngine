@@ -162,6 +162,7 @@ void Collect(const Scene& scene, const Campus& c)
         if (moving.count(e)) continue;
         const MeshRenderer& r = *scene.reg.renderers.TryGet(e);
         const int id = (int)(r.material.albedo.w + 0.5f) % 32;
+        if (id == 24) continue; // leaf cards: cut out, and walked through
         if (id == 0 || id == 5 || id == 9) continue; // sky, grass blades, leaves
         const Transform& t = *scene.reg.transforms.TryGet(e);
         const Mesh& m = *scene.reg.meshes.TryGet(r.mesh);
