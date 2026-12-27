@@ -46,7 +46,7 @@ const Look kGranite{ M_GRANITE, { 0.34f, 0.32f, 0.30f }, 0.7f };
 const Look kPaver{ M_PAVER, { 0.30f, 0.27f, 0.24f }, 0.6f };
 const Look kRoof{ M_ROOF, { 0.16f, 0.16f, 0.17f }, 0.6f };
 const Look kBronze{ M_BRONZE, { 0.23f, 0.14f, 0.07f }, 0.4f };
-const Look kLetter{ M_LETTER, { 0.08f, 0.07f, 0.05f }, 0.6f };
+const Look kLetter{ M_LETTER, { 0.032f, 0.027f, 0.019f }, 0.6f };
 
 class Builder
 {
@@ -422,48 +422,95 @@ std::vector<Entity> MakeColumn(Builder& b)
 }
 
 // ---------------------------------------------------------------------------
-// Incised capitals built from strokes on a 4 x 6 grid.
-void Lettering(MeshData& m, const char* text, float centreX, float y, float z, float height, float advance)
+// Raised Roman capitals. Each glyph is a set of stroke centre lines in a unit cap height.
+// The strokes are solid geometry with no reduced level, so none can drop out at a distance.
+struct Glyph
 {
-    struct Glyph
-    {
-        char c;
-        const char* strokes; // groups of x0 y0 x1 y1
-    };
+    char c;
+    float width;
+    std::vector<std::vector<P2>> strokes;
+};
+
+const Glyph* FindGlyph(char c)
+{
     static const Glyph glyphs[] = {
-        { 'A', "00262640" "1333" },   { 'E', "0006064600400333" }, { 'F', "000606460333" },
-        { 'H', "000640460343" },  { 'I', "2026" },             { 'L', "00060040" },
-        { 'M', "000606232346" "4640" }, { 'N', "000606404046" },  
-        { 'T', "06462620" },            { 'V', "06202046" },
+        { 'A', 0.84f, { { { 0.000f, 0.000f }, { 0.420f, 1.000f }, { 0.840f, 0.000f } }, { { 0.170f, 0.330f }, { 0.670f, 0.330f } } } },
+        { 'C', 0.74f, { { { 0.732f, 0.835f }, { 0.647f, 0.921f }, { 0.545f, 0.977f }, { 0.435f, 1.000f }, { 0.323f, 0.987f }, { 0.219f, 0.939f }, { 0.128f, 0.860f }, { 0.059f, 0.755f }, { 0.015f, 0.632f }, { 0.000f, 0.500f }, { 0.015f, 0.368f }, { 0.059f, 0.245f }, { 0.128f, 0.140f }, { 0.219f, 0.061f }, { 0.323f, 0.013f }, { 0.435f, 0.000f }, { 0.545f, 0.023f }, { 0.647f, 0.079f }, { 0.732f, 0.165f } } } },
+        { 'E', 0.54f, { { { 0.540f, 1.000f }, { 0.000f, 1.000f }, { 0.000f, 0.000f }, { 0.540f, 0.000f } }, { { 0.000f, 0.520f }, { 0.450f, 0.520f } } } },
+        { 'F', 0.52f, { { { 0.520f, 1.000f }, { 0.000f, 1.000f }, { 0.000f, 0.000f } }, { { 0.000f, 0.520f }, { 0.430f, 0.520f } } } },
+        { 'G', 0.80f, { { { 0.732f, 0.835f }, { 0.646f, 0.921f }, { 0.544f, 0.978f }, { 0.432f, 1.000f }, { 0.320f, 0.986f }, { 0.215f, 0.936f }, { 0.125f, 0.856f }, { 0.056f, 0.749f }, { 0.013f, 0.625f }, { 0.000f, 0.491f }, { 0.017f, 0.358f }, { 0.063f, 0.236f }, { 0.135f, 0.132f }, { 0.228f, 0.055f }, { 0.334f, 0.011f }, { 0.447f, 0.001f }, { 0.558f, 0.028f }, { 0.658f, 0.088f }, { 0.742f, 0.179f }, { 0.800f, 0.200f }, { 0.800f, 0.470f }, { 0.500f, 0.470f } } } },
+        { 'H', 0.70f, { { { 0.000f, 0.000f }, { 0.000f, 1.000f } }, { { 0.700f, 0.000f }, { 0.700f, 1.000f } }, { { 0.000f, 0.520f }, { 0.700f, 0.520f } } } },
+        { 'I', 0.00f, { { { 0.000f, 0.000f }, { 0.000f, 1.000f } } } },
+        { 'L', 0.50f, { { { 0.000f, 1.000f }, { 0.000f, 0.000f }, { 0.500f, 0.000f } } } },
+        { 'M', 0.96f, { { { 0.000f, 0.000f }, { 0.090f, 1.000f }, { 0.480f, 0.120f }, { 0.870f, 1.000f }, { 0.960f, 0.000f } } } },
+        { 'N', 0.72f, { { { 0.000f, 0.000f }, { 0.000f, 1.000f }, { 0.720f, 0.000f }, { 0.720f, 1.000f } } } },
+        { 'O', 0.88f, { { { 0.880f, 0.500f }, { 0.869f, 0.611f }, { 0.836f, 0.717f }, { 0.784f, 0.812f }, { 0.714f, 0.891f }, { 0.631f, 0.950f }, { 0.538f, 0.987f }, { 0.440f, 1.000f }, { 0.342f, 0.987f }, { 0.249f, 0.950f }, { 0.166f, 0.891f }, { 0.096f, 0.812f }, { 0.044f, 0.717f }, { 0.011f, 0.611f }, { 0.000f, 0.500f }, { 0.011f, 0.389f }, { 0.044f, 0.283f }, { 0.096f, 0.188f }, { 0.166f, 0.109f }, { 0.249f, 0.050f }, { 0.342f, 0.013f }, { 0.440f, 0.000f }, { 0.538f, 0.013f }, { 0.631f, 0.050f }, { 0.714f, 0.109f }, { 0.784f, 0.188f }, { 0.836f, 0.283f }, { 0.869f, 0.389f }, { 0.880f, 0.500f } } } },
+        { 'S', 0.56f, { { { 0.510f, 0.880f }, { 0.451f, 0.945f }, { 0.372f, 0.987f }, { 0.283f, 1.000f }, { 0.195f, 0.983f }, { 0.119f, 0.937f }, { 0.063f, 0.869f }, { 0.033f, 0.786f }, { 0.034f, 0.698f }, { 0.066f, 0.616f }, { 0.124f, 0.549f }, { 0.202f, 0.505f }, { 0.290f, 0.490f }, { 0.375f, 0.476f }, { 0.459f, 0.436f }, { 0.521f, 0.374f }, { 0.555f, 0.298f }, { 0.556f, 0.218f }, { 0.525f, 0.141f }, { 0.464f, 0.078f }, { 0.382f, 0.036f }, { 0.287f, 0.020f }, { 0.192f, 0.032f }, { 0.107f, 0.070f }, { 0.043f, 0.130f } } } },
+        { 'T', 0.68f, { { { 0.000f, 1.000f }, { 0.680f, 1.000f } }, { { 0.340f, 1.000f }, { 0.340f, 0.000f } } } },
+        { 'V', 0.80f, { { { 0.000f, 1.000f }, { 0.400f, 0.000f }, { 0.800f, 1.000f } } } },
+        { 'Y', 0.76f, { { { 0.000f, 1.000f }, { 0.380f, 0.480f }, { 0.760f, 1.000f } }, { { 0.380f, 0.480f }, { 0.380f, 0.000f } } } },
     };
-    const int len = (int)std::strlen(text);
-    const float width = height * 0.62f;
-    float x = centreX - advance * (float)len * 0.5f + (advance - width) * 0.5f;
-    for (int i = 0; i < len; ++i, x += advance)
+    for (const Glyph& g : glyphs)
+        if (g.c == c) return &g;
+    return nullptr;
+}
+
+// One stroke as a mitred ribbon with a front face and both sides, from z (front) back to z + depth.
+void Stroke(MeshData& m, const std::vector<V3>& line, float half, float depth)
+{
+    const size_t n = line.size();
+    const bool closed = n > 2 && length(line.front() - line.back()) < 1e-4f;
+    auto normal = [&](size_t i) { // left normal of segment i
+        const V3 d = normalize(line[i + 1] - line[i]);
+        return V3(-d.y, d.x, 0);
+    };
+    std::vector<V3> offset(n);
+    for (size_t i = 0; i < n; ++i)
     {
-        std::vector<float> s;
-        switch (text[i])
-        {
-        case ' ': continue;
-        case 'C': s = { 4,5, 3,6, 3,6, 1,6, 1,6, 0,5, 0,5, 0,1, 0,1, 1,0, 1,0, 3,0, 3,0, 4,1 }; break;
-        case 'G': s = { 4,5, 3,6, 3,6, 1,6, 1,6, 0,5, 0,5, 0,1, 0,1, 1,0, 1,0, 3,0, 3,0, 4,1, 4,1, 4,3, 4,3, 2,3 }; break;
-        case 'O': s = { 3,6, 1,6, 1,6, 0,5, 0,5, 0,1, 0,1, 1,0, 1,0, 3,0, 3,0, 4,1, 4,1, 4,5, 4,5, 3,6 }; break;
-        case 'S': s = { 4,5, 3,6, 3,6, 1,6, 1,6, 0,5, 0,5, 0,4, 0,4, 1,3, 1,3, 3,3, 3,3, 4,2, 4,2, 4,1, 4,1, 3,0, 3,0, 1,0, 1,0, 0,1 }; break;
-        case 'Y': s = { 0,6, 2,3, 4,6, 2,3, 2,3, 2,0 }; break;
-        default:
-            for (const Glyph& g : glyphs)
-                if (g.c == text[i])
-                    for (const char* p = g.strokes; *p; ++p) s.push_back((float)(*p - '0'));
-        }
-        for (size_t k = 0; k + 3 < s.size(); k += 4)
-        {
-            const V3 a(x + s[k] / 4.0f * width, y + s[k + 1] / 6.0f * height, z);
-            const V3 c(x + s[k + 2] / 4.0f * width, y + s[k + 3] / 6.0f * height, z);
-            const V3 d = normalize(c - a);
-            const V3 p(-d.y * height * 0.055f, d.x * height * 0.055f, 0);
-            const V3 e = d * (height * 0.04f);
-            m.Quad(a - e + p, c + e + p, c + e - p, a - e - p, { 0, 0, -1 });
-        }
+        const V3 a = i > 0 ? normal(i - 1) : (closed ? normal(n - 2) : normal(0));
+        const V3 b = i + 1 < n ? normal(i) : (closed ? normal(0) : a);
+        offset[i] = (a + b) * (half / max(1.0f + dot(a, b), 0.45f)); // limited mitre
+    }
+    const V3 front(0, 0, -1), back(0, 0, depth);
+    for (size_t i = 0; i + 1 < n; ++i)
+    {
+        V3 a = line[i], b = line[i + 1];
+        const V3 d = normalize(b - a), side = normal(i);
+        if (!closed && i == 0) a = a - d * (half * 0.55f);
+        if (!closed && i + 2 == n) b = b + d * (half * 0.55f);
+        const V3 al = a + offset[i], ar = a - offset[i], bl = b + offset[i + 1], br = b - offset[i + 1];
+        m.Quad(al, bl, br, ar, front);
+        m.Quad(al, bl, bl + back, al + back, side);
+        m.Quad(ar, br, br + back, ar + back, side * -1.0f);
+        if (!closed && i == 0) m.Quad(al, ar, ar + back, al + back, d * -1.0f);
+        if (!closed && i + 2 == n) m.Quad(bl, br, br + back, bl + back, d);
+    }
+}
+
+// Sets text centred on centreX with its baseline at y, `span` metres wide.
+void Lettering(MeshData& m, const char* text, float centreX, float y, float z, float height, float span, float depth)
+{
+    const float half = height * 0.072f, gap = 0.30f, space = 0.52f; // in cap heights
+    float total = -gap;
+    for (const char* p = text; *p; ++p)
+    {
+        const Glyph* g = FindGlyph(*p);
+        total += (g ? g->width : space) + gap;
+    }
+    const float unit = span / total; // horizontal metres per cap height unit
+    float x = centreX - span * 0.5f;
+    for (const char* p = text; *p; ++p)
+    {
+        const Glyph* g = FindGlyph(*p);
+        if (g)
+            for (const auto& stroke : g->strokes)
+            {
+                std::vector<V3> line;
+                for (const P2& q : stroke)
+                    line.push_back({ x + q.a * unit, y + half + q.b * (height - 2.0f * half), z });
+                Stroke(m, line, half, depth);
+            }
+        x += ((g ? g->width : space) + gap) * unit;
     }
 }
 
@@ -534,7 +581,7 @@ void BuildingTen(Builder& b, const Facades& f)
         const float x = -20.2f + 0.406f * (float)i + 0.05f;
         b.Static(kTrim, x, front).Box({ x, y + 3.22f, front - 0.72f }, { x + 0.22f, y + 3.55f, front - 0.34f }, 1 | 2 | 8 | 32);
     }
-    Lettering(b.Static(kLetter, 0, front), "MASSACHVSETTS INSTITVTE OF TECHNOLOGY", 0.0f, y + 1.62f, front - 0.052f, 1.0f, 0.86f);
+    Lettering(b.Static(kLetter, 0, front), "MASSACHVSETTS INSTITVTE OF TECHNOLOGY", 0.0f, y + 1.47f, front - 0.04f - 0.09f, 1.30f, 38.5f, 0.09f);
 
     // Side pavilions: four bays each side, with a matching upper storey.
     f.Run(b, { -37.8f, 0, 67.2f }, 0.0f, 4);
