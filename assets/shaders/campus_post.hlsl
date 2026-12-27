@@ -396,9 +396,22 @@ float4 PSTaa(FSOut i) : SV_TARGET
     float stirred = length((abs(leaf) + abs(gMoved.SampleLevel(gPointSampler, i.uv + texel * 2.0f, 0.0f))
                             + abs(gMoved.SampleLevel(gPointSampler, i.uv - texel * 2.0f, 0.0f))) * gScreen.xy);
     float moving = saturate(length((motion - leaf) * gScreen.xy) * 0.5f + stirred);
-    // Alpha remembers how far away each pixel was. Something much nearer there last
-    // frame has moved off (a post passed close by), so its colour must not linger.
-    moving = max(moving, step(gThird.SampleLevel(gPointSampler, from, 0.0f).a * 1.3f + 0.6f, before.w));
+    // Alpha remembers how far away each pixel was, negated where the pixel was on the
+    // move. Something much nearer there last frame has gone (a post passed close by),
+    // and so has a moving thing where this pixel is still: a car stands barely above
+    // the road behind it, too close for distance alone to tell. Neither may linger.
+    // Taken over the neighbours too: the pixels right beside a moving thing still
+    // have it in their clamp, so they must be cleaned again once it has gone.
+    float2 beside = abs(leaf)
+                  + abs(gMoved.SampleLevel(gPointSampler, i.uv + texel * float2(1.0f, 1.0f), 0.0f))
+                  + abs(gMoved.SampleLevel(gPointSampler, i.uv + texel * float2(-1.0f, 1.0f), 0.0f))
+                  + abs(gMoved.SampleLevel(gPointSampler, i.uv + texel * float2(1.0f, -1.0f), 0.0f))
+                  + abs(gMoved.SampleLevel(gPointSampler, i.uv + texel * float2(-1.0f, -1.0f), 0.0f));
+    float mover = step(0.35f, length(beside * gScreen.xy));
+    float was = gThird.SampleLevel(gPointSampler, from, 0.0f).a;
+    // Clamping is not enough: a red car clamped to grey road still comes out pink.
+    float gone = max(step(abs(was) * 1.3f + 0.6f, before.w), step(was, 0.0f) * (1.0f - mover));
+    moving = max(moving, gone);
     float3 history = Compress(stirred > 0.02f ? SharpHistory(from) : gThird.SampleLevel(gLinearSampler, from, 0.0f).rgb);
     // Jitter moves thin detail in and out of the neighbourhood, so a still picture
     // that clamps tightly blinks. Trust history more the less the pixel moves.
@@ -406,8 +419,9 @@ float4 PSTaa(FSOut i) : SV_TARGET
     float3 low3 = mean - deviation * spread;
     float3 high3 = mean + deviation * spread;
     history = clamp(history, lerp(low3, max(lo, low3), moving), lerp(high3, min(hi, high3), moving));
+    history = lerp(history, mean, gone); // nothing to remember: start again
     float3 result = lerp(history, current, lerp(0.05f, 0.16f, moving));
-    return float4(Expand(result), min(now.w, 60000.0f));
+    return float4(Expand(result), min(now.w, 60000.0f) * (1.0f - 2.0f * mover));
 }
 
 // ---- bloom -------------------------------------------------------------------

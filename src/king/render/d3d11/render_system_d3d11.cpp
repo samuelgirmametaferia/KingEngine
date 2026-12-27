@@ -1036,6 +1036,7 @@ void RenderSystemD3D11::BuildSnapshot(Scene& scene, std::vector<SnapshotItem>& o
             it.flags |= kInstFlag_CastsShadows;
         it.boundsCenter = m->boundsCenter;
         it.boundsRadius = m->boundsRadius;
+        it.entity = e;
         outItems.push_back(it);
     }
 }
@@ -2750,8 +2751,33 @@ PointShadowPassDone:
                 mirrorMaterials[i] = GetOrCreateMaterialGpu(mirrorList.materialKeys[i], mirrorList.materials[i]);
         }
 
+        // Whatever stands somewhere else than it did is drawn once more, into the
+        // velocity map.
+        std::vector<InstanceData> movedInstances;
+        std::vector<Mat4x4> movedFrom;
+        std::vector<Mesh*> movedMeshes;
+        for (const SnapshotItem& item : mSnapshotScratch)
+        {
+            auto [place, fresh] = mPlaces.try_emplace(item.entity, item.transform);
+            if (fresh || std::memcmp(&place->second, &item.transform, sizeof(Transform)) == 0)
+                continue;
+            const Transform before = place->second;
+            place->second = item.transform;
+            const float dx = item.transform.position.x - cameraPos.x, dz = item.transform.position.z - cameraPos.z;
+            // Hidden things are scaled to nothing; far ones move by less than a pixel.
+            if (!item.mesh || !item.mesh->vb || !item.mesh->ib || !item.mesh->card.empty() ||
+                item.transform.scale.x == 0.0f || before.scale.x == 0.0f || dx * dx + dz * dz > 250.0f * 250.0f)
+                continue;
+            InstanceData data{};
+            data.world = TransformToWorld(item.transform);
+            movedInstances.push_back(data);
+            movedFrom.push_back(TransformToWorld(before));
+            movedMeshes.push_back(item.mesh);
+        }
+
         const size_t mainCount = frame.instances.size();
-        EnsureInstanceBuffer(device, mainCount + mirrorList.instances.size());
+        const size_t movedStart = mainCount + mirrorList.instances.size();
+        EnsureInstanceBuffer(device, movedStart + movedInstances.size());
         D3D11_MAPPED_SUBRESOURCE instances{};
         if (!mInstanceVB || FAILED(ctx->Map(mInstanceVB, 0, D3D11_MAP_WRITE_DISCARD, 0, &instances)))
         {
@@ -2760,6 +2786,7 @@ PointShadowPassDone:
         }
         std::memcpy(instances.pData, frame.instances.data(), mainCount * sizeof(InstanceData));
         std::memcpy((InstanceData*)instances.pData + mainCount, mirrorList.instances.data(), mirrorList.instances.size() * sizeof(InstanceData));
+        std::memcpy((InstanceData*)instances.pData + movedStart, movedInstances.data(), movedInstances.size() * sizeof(InstanceData));
         ctx->Unmap(mInstanceVB, 0);
 
         auto draw = [&](const PreparedFrame& list, const std::vector<const MaterialGpu*>& materials, uint32_t firstInstance, bool cutout)
@@ -2802,6 +2829,17 @@ PointShadowPassDone:
             ctx->PSSetConstantBuffers(0, 1, &mCameraCB);
         };
         out.drawScene = [&]() { draw(frame, frameMaterials, 0u, false); };
+        out.movedFrom = std::move(movedFrom);
+        out.drawMoved = [&](size_t i)
+        {
+            const Mesh* mesh = movedMeshes[i];
+            ID3D11Buffer* vbs[2] = { mesh->vb, mInstanceVB };
+            UINT strides[2] = { (UINT)sizeof(VertexPN), (UINT)sizeof(InstanceData) };
+            UINT offsets[2] = { 0u, 0u };
+            ctx->IASetVertexBuffers(0, 2, vbs, strides, offsets);
+            ctx->IASetIndexBuffer(mesh->ib, DXGI_FORMAT_R16_UINT, 0);
+            ctx->DrawIndexedInstanced((UINT)mesh->indices.size(), 1, 0, 0, (UINT)(movedStart + i));
+        };
         out.drawMirrored = [&]() { draw(mirrorList, mirrorMaterials, (uint32_t)mainCount, false); };
         out.cutout = mCutout && mCutout->Ready() ? mCutout.get() : nullptr;
         out.drawCutouts = [&]() { draw(frame, frameMaterials, 0u, true); };

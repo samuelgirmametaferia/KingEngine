@@ -46,6 +46,9 @@ public:
         // Draws the scene as seen by the camera, or its mirrored counterpart.
         std::function<void()> drawScene;
         std::function<void()> drawMirrored;
+        // Meshes that moved since the last frame: where each was, and its draw.
+        std::vector<Mat4x4> movedFrom;
+        std::function<void(size_t)> drawMoved;
         const CutoutD3D11* cutout = nullptr; // alpha tested meshes, drawn after the solid ones
         std::function<void()> drawCutouts;
         std::function<void()> drawCutoutsMirrored;
@@ -105,6 +108,9 @@ private:
     ID3D11SamplerState* mWrap = nullptr;
     ID3D11DepthStencilState* mDepthEqual = nullptr;
     ID3D11RasterizerState* mMirrorRaster = nullptr;
+    ID3D11VertexShader* mMovedVS = nullptr;
+    ID3D11Buffer* mMovedCB = nullptr;
+    ID3D11RasterizerState* mMovedRaster = nullptr;
     ID3D11BlendState* mOpaque = nullptr;
     ID3D11BlendState* mAdditive = nullptr;
 

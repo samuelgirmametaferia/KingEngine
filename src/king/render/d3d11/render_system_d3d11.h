@@ -300,6 +300,7 @@ private:
 
         Float3 boundsCenter{ 0, 0, 0 };
         float boundsRadius = 0.0f;
+        uint32_t entity = 0;
     };
 
     struct Batch
@@ -382,6 +383,8 @@ private:
         uint64_t casters = 0; // meshes and where they stand
     };
     ShadowDrawn mShadowDrawn[3];
+    // Where everything stood a frame ago; the temporal filter follows what has moved.
+    std::unordered_map<uint32_t, Transform> mPlaces;
     uint32_t mShadowFrame = 0;
 
         // Point shadow scratch (single cubemap)

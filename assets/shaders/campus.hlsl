@@ -1057,6 +1057,39 @@ VSOut VSMain(VSIn v)
     return o;
 }
 
+// ---- things that move ---------------------------------------------------------
+// Cars, boats and birds are drawn a second time to record how far each pixel of
+// them came since the last frame, for the temporal filter. The camera's own part
+// of that motion it works out from depth, so this measures the object's alone.
+cbuffer MovedCB : register(b8)
+{
+    row_major float4x4 gPrevWorld;
+    row_major float4x4 gPrevView;
+};
+
+struct MovedOut
+{
+    float4 pos : SV_POSITION;
+    float4 now : TEXCOORD0;
+    float4 before : TEXCOORD1;
+};
+
+MovedOut VSMoved(VSIn v)
+{
+    MovedOut o;
+    float4 wpos = WorldPos(v);
+    o.pos = mul(wpos, gViewProj);
+    o.now = mul(wpos, gPrevView);
+    o.before = mul(mul(float4(v.pos, 1.0f), gPrevWorld), gPrevView);
+    return o;
+}
+
+float4 PSMoved(MovedOut i) : SV_TARGET
+{
+    float2 moved = (i.now.xy / i.now.w - i.before.xy / i.before.w) * float2(0.5f, -0.5f);
+    return float4(moved, 0.0f, 1.0f);
+}
+
 // ---- leaf cards ---------------------------------------------------------------
 // Alpha tested foliage. The same vertex shader serves the depth prepass, the lit
 // pass and the mirror, so their depths agree; see CutoutD3D11.

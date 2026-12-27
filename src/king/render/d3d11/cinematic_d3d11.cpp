@@ -181,6 +181,28 @@ bool CinematicD3D11::Initialize(RenderDeviceD3D11& device, king::ShaderCache& ca
     rd.ScissorEnable = TRUE; // only what the water can show is drawn
     d->CreateRasterizerState(&rd, &mMirrorRaster);
 
+    // Redrawn over their own depth, so pulled a touch towards the eye.
+    rd.CullMode = D3D11_CULL_NONE;
+    rd.ScissorEnable = FALSE;
+    rd.DepthBias = -4;
+    rd.SlopeScaledDepthBias = -1.0f;
+    d->CreateRasterizerState(&rd, &mMovedRaster);
+
+    CompiledShader moved;
+    std::string error;
+    if (!cache.CompileVSFromFile(mSurfacePath.c_str(), "VSMoved", {}, moved, &error) ||
+        FAILED(d->CreateVertexShader(moved.bytecode->GetBufferPointer(), moved.bytecode->GetBufferSize(), nullptr, &mMovedVS)))
+    {
+        std::printf("Motion vector shader: %s\n", error.c_str());
+        return false;
+    }
+    D3D11_BUFFER_DESC movedDesc{};
+    movedDesc.ByteWidth = 2 * sizeof(Mat4x4);
+    movedDesc.Usage = D3D11_USAGE_DYNAMIC;
+    movedDesc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    movedDesc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+    d->CreateBuffer(&movedDesc, nullptr, &mMovedCB);
+
     D3D11_BLEND_DESC blend{};
     blend.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
     d->CreateBlendState(&blend, &mOpaque);
@@ -207,6 +229,9 @@ void CinematicD3D11::Shutdown()
     Release(mWrap);
     Release(mDepthEqual);
     Release(mMirrorRaster);
+    Release(mMovedVS);
+    Release(mMovedCB);
+    Release(mMovedRaster);
     Release(mOpaque);
     Release(mAdditive);
     mFullscreen.Shutdown();
@@ -665,6 +690,21 @@ void CinematicD3D11::Render(RenderDeviceD3D11& device, const CinematicSettings& 
         ctx->OMSetDepthStencilState(device.DSS(), 0);
         ctx->PSSetShader(psGrass, nullptr, 0);
         mGrass.Draw(ctx, device.Device(), *s.grassField, view.viewProj, view.position, s.seconds, s.quality);
+    }
+    // Last, so that whatever stands in front of a moving thing hides its motion too.
+    ID3D11PixelShader* psMoved = mFullscreen.GetOrCreatePS(device, *mCache, mSurfacePath, "PSMoved", {}, &error);
+    if (psMoved && !frame.movedFrom.empty() && s.antiAliasing)
+    {
+        ctx->OMSetRenderTargets(1, &mVelocity.rtv, mDepth.dsv);
+        bindSurface(full, mMovedRaster, mDepthEqual, psMoved);
+        ctx->VSSetShader(mMovedVS, nullptr, 0);
+        ctx->VSSetConstantBuffers(8, 1, &mMovedCB);
+        for (size_t i = 0; i < frame.movedFrom.size(); ++i)
+        {
+            const Mat4x4 matrices[2] = { frame.movedFrom[i], mHistoryValid ? mPreviousViewProj : frame.view.viewProj };
+            Update(ctx, mMovedCB, matrices);
+            frame.drawMoved(i);
+        }
     }
     UnbindPixelResources(ctx);
     ctx->OMSetRenderTargets(0, nullptr, nullptr);
