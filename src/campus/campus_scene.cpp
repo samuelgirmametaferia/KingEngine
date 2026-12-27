@@ -71,6 +71,7 @@ const Effect kEffects[] = {
     { "bloom", "Bloom", &CinematicSettings::bloom },
     { "exposure", "Exposure", &CinematicSettings::autoExposure },
     { "taa", "Smoothing", &CinematicSettings::antiAliasing },
+    { "grass", "Grass", &CinematicSettings::grass },
 };
 
 class CampusScene final : public DemoScene
@@ -102,6 +103,8 @@ public:
         mBaker.day.Load((assets + "/day.hdr").c_str());
         mBaker.dusk.Load((assets + "/dusk.hdr").c_str());
         mSettings.sky = &mSky[0];
+        BuildGrassField();
+        mSettings.grassField = &mGrass;
         // Order matches PbrLayerOf in campus.hlsl.
         mSettings.materialFolder = assets + "/pbr";
         mSettings.materials = { "limestone", "lawn", "paving", "granite", "asphalt", "bark", "wood", "bronze", "roof" };
@@ -397,7 +400,25 @@ private:
         mSettings.sky = &mSky[which];
     }
 
+    void BuildGrassField()
+    {
+        const campus::Campus::GrassMap& map = mCampus.grass;
+        mGrass.width = map.width;
+        mGrass.depth = map.depth;
+        mGrass.originX = map.originX;
+        mGrass.originZ = map.originZ;
+        mGrass.cellSize = map.cellSize;
+        mGrass.texels.assign(map.density.size() * 4, 0);
+        for (size_t i = 0; i < map.density.size(); ++i)
+        {
+            mGrass.texels[i * 4] = map.density[i];
+            mGrass.texels[i * 4 + 1] = (uint8_t)std::min(map.height[i] / 0.4f * 255.0f + 0.5f, 255.0f);
+        }
+        ++mGrass.version;
+    }
+
     SceneOptions mOptions;
+    render::GrassField mGrass;
     mutable campus::Campus mCampus; // walking state advances inside ConstrainCamera
     mutable Float3 mWalker{};
     mutable Float3 mWish{}; // walking asked for but not yet taken

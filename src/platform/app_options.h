@@ -47,7 +47,7 @@ inline void PrintHelp()
                 "  --size WxH            render size\n"
                 "  --quality LEVEL       low, medium or high\n"
                 "  --off LIST            start with effects off: reflections,ssao,volumetrics,ibl,\n"
-                "                        bounce,textures,bloom,exposure,taa\n"
+                "                        bounce,textures,bloom,exposure,taa,grass\n"
                 "  --camera x,y,z,yaw,pitch   degrees, positive pitch looks down\n"
                 "  --open FILE           open a file in the scene (campus: a .hdr sky)\n"
                 "  --screenshot FILE     write one PNG and exit\n"

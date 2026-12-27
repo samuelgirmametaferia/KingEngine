@@ -2,6 +2,7 @@
 
 #include "../cinematic.h"
 #include "fullscreen_pass_d3d11.h"
+#include "grass_d3d11.h"
 #include "render_device_d3d11.h"
 
 #include "../../math/types.h"
@@ -91,6 +92,7 @@ private:
     std::wstring mSurfacePath;
     std::wstring mPostPath;
     FullscreenPassCacheD3D11 mFullscreen;
+    GrassD3D11 mGrass;
 
     ID3D11Buffer* mFrameCB = nullptr;
     ID3D11Buffer* mPassCB = nullptr;

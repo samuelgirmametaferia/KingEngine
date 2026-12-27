@@ -32,6 +32,16 @@ enum class RenderQuality : uint32_t
     High,
 };
 
+// Where grass grows: a grid of cells over the ground plane at y = 0, red holding
+// density (0 bare) and green blade height in units of 0.4 m.
+struct GrassField
+{
+    int width = 0, depth = 0;
+    float originX = 0.0f, originZ = 0.0f, cellSize = 1.0f;
+    std::vector<uint8_t> texels; // four bytes a cell, row by row along +z
+    uint32_t version = 0;        // bump after changing the texels
+};
+
 struct CinematicSettings
 {
     RenderQuality quality = RenderQuality::High;
@@ -45,6 +55,8 @@ struct CinematicSettings
     bool bloom = true;
     bool autoExposure = true;
     bool antiAliasing = true;
+    bool grass = true;
+    const GrassField* grassField = nullptr;
 
     const SkyProbe* sky = nullptr;
 

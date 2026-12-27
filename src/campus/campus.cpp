@@ -1205,46 +1205,6 @@ void Planting(Builder& b)
         if (std::fabs(t.x) < 101 && t.z > -174 && t.z < 137) b.Post(t.x, t.z, 0.5f * scale, 0, 4);
     }
 
-    // Grass blades on the lawns a walker sees up close.
-    const Look blade{ M_BLADE, { 0.10f, 0.17f, 0.03f }, 0.6f };
-    std::vector<Entity> patches[3];
-    for (int v = 0; v < 3; ++v)
-    {
-        MeshData m;
-        Rng g{ 1000u + (uint32_t)v * 77u };
-        const int tufts = b.high ? 110 : 40;
-        for (int t = 0; t < tufts; ++t)
-        {
-            const V3 o(g.R(-1, 1), 0, g.R(-1, 1));
-            for (int k = 0; k < 4; ++k)
-            {
-                const V3 base = o + V3(g.R(-.06f, .06f), 0, g.R(-.06f, .06f));
-                const float h = g.R(0.055f, 0.125f), a = g.R(0, 6.28f), lean = g.R(0.01f, 0.06f);
-                const V3 side = V3(std::cos(a), 0, std::sin(a)) * (b.high ? 0.0065f : 0.012f);
-                const V3 bend = V3(-std::sin(a), 0, std::cos(a)) * lean;
-                const V3 tip = base + bend + V3(0, h, 0);
-                const V3 n = normalize(V3(bend.x * 3, 1.0f, bend.z * 3));
-                const uint32_t i = m.Vert(base - side, n);
-                m.Vert(base + side, n);
-                m.Vert(tip, n);
-                for (uint32_t q : { 0u, 1u, 2u, 0u, 2u, 1u }) m.idx.push_back(i + q);
-            }
-        }
-        patches[v] = b.UploadInstanced(m);
-    }
-    const float zMax = b.high ? -2.0f : -28.0f;
-    const Campus::GrassMap& map = b.campus.grass;
-    auto lawnAt = [&](float x, float z) {
-        const int i = (int)((x - map.originX) / map.cellSize), j = (int)((z - map.originZ) / map.cellSize);
-        return i >= 0 && j >= 0 && i < map.width && j < map.depth && map.density[(size_t)j * map.width + i] > 0;
-    };
-    for (float z = -75; z < zMax; z += 2.0f)
-        for (float x = -30; x <= 30; x += 2.0f)
-        {
-            // Every corner of the patch must be on grass.
-            if (!(lawnAt(x - 0.98f, z - 0.98f) && lawnAt(x + 0.98f, z - 0.98f) && lawnAt(x - 0.98f, z + 0.98f) && lawnAt(x + 0.98f, z + 0.98f))) continue;
-            b.Instances(patches[(int)(r.F() * 2.999f)], blade, { x, 0, z }, (float)(int)(r.F() * 3.999f) * kPi * 0.5f, 1.0f, 0.0f, false);
-        }
     // Clipped hedges with a leafy surface.
     const Look hedge{ M_HEDGE, { 0.50f, 0.50f, 0.50f }, 0.8f };
     auto hedgeRun = [&](float x, float z0, float z1) {
