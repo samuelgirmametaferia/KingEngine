@@ -338,7 +338,9 @@ static Surf MakeSurface(int id, float3 p, float3 n, float3 tint, float rough, fl
         float3 inside = warm * (level * (0.55f + 0.65f * fy));
         inside = lerp(inside, inside * float3(0.75f, 0.55f, 0.40f), blind);
         inside = inside * (1.0f - 0.65f * furn);
-        s.emissive = inside * (lit * 2.3f);
+        // By day the rooms only show faintly: ceilings catch some light, blinds more.
+        float3 dim = float3(0.55f, 0.55f, 0.52f) * (level * fy * fy * (1.0f - 0.6f * furn) + 0.7f * blind * step(0.5f, h));
+        s.emissive = inside * (lit * 2.3f) + dim * (0.07f * (1.0f - LampsOn(sunDir)));
         s.albedo = float3(0.012f, 0.018f, 0.024f) + float3(0.10f, 0.095f, 0.085f) * (blind * step(0.5f, h));
         // Slightly uneven panes catch the sky differently.
         float3 jitter = float3(Hash13(cell + float3(1.0f, 0.0f, 0.0f)), Hash13(cell + float3(0.0f, floor(p.y * 1.2f), 0.0f)), Hash13(cell + float3(0.0f, 0.0f, floor(u * 0.9f)))) - float3(0.5f, 0.5f, 0.5f);
@@ -638,10 +640,12 @@ static float3 ShadeSurface(int id, float3 p, float3 n, float3 tint, float rough,
         if (id == M_GLASS)
         {
             // Glazing reflects the sky above and the court (trees, stone, lawn) below.
-            float treeline = 0.16f + 0.14f * Noise3(float3(r.x * 9.0f + p.x * 0.11f, 1.0f, r.z * 9.0f + p.z * 0.11f));
-            float3 ground = AmbientLight(float3(0.0f, 0.2f, -1.0f), sunDir) * 0.22f;
-            if (hasRefl <= 0.0f) env = lerp(ground, env, smoothstep(treeline - 0.05f, treeline + 0.05f, r.y));
-            Fe = float3(0.11f, 0.12f, 0.13f) + float3(0.85f, 0.85f, 0.85f) * fv;
+            float treeline = 0.02f + 0.09f * Noise3(float3(r.x * 9.0f + p.x * 0.11f, 1.0f, r.z * 9.0f + p.z * 0.11f));
+            float3 ground = AmbientLight(float3(0.0f, 0.2f, -1.0f), sunDir) * 0.3f;
+            // Panes are never quite plumb, which tips them towards more or less sky.
+            float3 up = normalize(float3(r.x, r.y + 0.22f, r.z));
+            if (hasRefl <= 0.0f) env = lerp(ground, Reflection(up, sunDir, s.rough), smoothstep(treeline - 0.05f, treeline + 0.05f, r.y));
+            Fe = float3(0.17f, 0.18f, 0.20f) + float3(0.80f, 0.80f, 0.80f) * fv;
         }
         if (id == M_WATER) Fe = float3(0.10f, 0.11f, 0.12f) + float3(0.85f, 0.85f, 0.85f) * pow(1.0f - ndv, 3.0f);
         float strength = id == M_GLASS || id == M_WATER ? 1.0f : gloss;
@@ -817,7 +821,7 @@ static float3 Reflection(float3 r, float3 sunDir, float rough)
 {
     if (gToggles.x < 0.5f) return EnvReflect(r, sunDir, rough);
     float3 d = normalize(float3(r.x, max(r.y, 0.02f), r.z));
-    float3 sky = SkyProbe(d, rough * 5.0f);
+    float3 sky = SkyProbe(d, rough * 6.0f);
     float3 ground = AmbientLight(float3(0.0f, 1.0f, 0.0f), sunDir) * 0.22f;
     return lerp(ground, sky, smoothstep(-0.15f, 0.05f, r.y));
 }
@@ -868,7 +872,7 @@ static float3 Haze(float3 c, float3 p, float3 cam, float3 sunDir)
     float3 d = p - cam;
     float dist = length(d);
     float f = 1.0f - exp(-max(dist - 60.0f, 0.0f) * 0.00085f);
-    float3 h = SkyProbe(normalize(float3(d.x, abs(d.y) * 0.3f + 0.03f * dist, d.z)), 3.0f);
+    float3 h = SkyProbe(normalize(float3(d.x, abs(d.y) * 0.3f + 0.03f * dist, d.z)), 4.0f);
     return lerp(c, h, f);
 }
 

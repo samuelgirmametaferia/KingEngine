@@ -101,8 +101,14 @@ void SkyBaker::Bake(float hours, SkyProbe& out) const
             float3 c(0, 0, 0);
             if (w.day > 0.0f)
             {
-                float3 clear = haveDay ? photo * float3(0.66f, 0.74f, 0.86f) : shading::SkyBase(d, sun);
-                if (haveDay) clear = lerp(clear * float3(0.86f, 0.96f, 1.10f), clear * 1.12f, cloud);
+                float3 clear = haveDay ? photo : shading::SkyBase(d, sun);
+                if (haveDay)
+                {
+                    // Lift the deep zenith of the photograph towards the softer blue
+                    // the eye sees from the ground.
+                    const float3 blueLift(0.34f, 0.52f, 0.80f);
+                    clear = lerp(clear * 1.05f, blueLift, (1.0f - cloud) * (0.22f + 0.18f * up));
+                }
                 c = c + clear * w.day;
             }
             if (w.golden > 0.0f)
@@ -198,7 +204,7 @@ void SkyBaker::Bake(float hours, SkyProbe& out) const
 
     // Irradiance of the upper hemisphere; light off the ground is added in the shader.
     float sh[9][3] = {};
-    const int cw = width / 4, ch = height / 4;
+    const int cw = width / 4, ch = height / 4; // level 2
     for (int j = 0; j < ch / 2; ++j)
     {
         const float theta = (j + 0.5f) / ch * kPi;

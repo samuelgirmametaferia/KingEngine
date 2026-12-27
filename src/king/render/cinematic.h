@@ -16,9 +16,13 @@ namespace king::render
 // rough reflections, and its irradiance as 3 band spherical harmonics.
 struct SkyProbe
 {
-    static constexpr int kWidth = 1024;
-    static constexpr int kHeight = 512;
-    static constexpr int kLevels = 6;
+#ifdef __EMSCRIPTEN__
+    static constexpr int kWidth = 1024; // baked on the main thread there
+#else
+    static constexpr int kWidth = 2048; // clouds hold up at full screen size
+#endif
+    static constexpr int kHeight = kWidth / 2;
+    static constexpr int kLevels = kWidth > 1024 ? 7 : 6; // the roughest is 32 x 16
 
     std::vector<uint16_t> levels[kLevels]; // RGBA half float, row 0 is straight up
     float sh[9][4] = {};                   // irradiance / pi; the ground is left black
