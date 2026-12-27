@@ -32,6 +32,7 @@ struct FrameData
     float sh[9][4];
     float lampPos[CinematicSettings::kMaxLamps][4];
     float lampRgb[CinematicSettings::kMaxLamps][4];
+    float stars[4];
 };
 static_assert(sizeof(FrameData) % 16 == 0, "FrameData must be 16-byte aligned");
 
@@ -167,6 +168,8 @@ void CinematicD3D11::Shutdown()
         Release(mMaterialTex[i]);
     }
     mMaterialsLoaded.clear();
+    Release(mStarSRV);
+    mStarsLoaded.clear();
     mSkyVersion = 0;
     mQuality = ~0u;
     mHistoryValid = false;
@@ -281,6 +284,38 @@ void CinematicD3D11::UploadSky(ID3D11DeviceContext* ctx, const SkyProbe& sky)
 // One texture array per map kind, so every material is bound at once and draws do
 // not have to be split by texture. All layers are brought to one size and mipmapped
 // here: colour is averaged as stored, which is close enough for these surfaces.
+void CinematicD3D11::LoadStars(const std::string& path)
+{
+    mStarsLoaded = path;
+    Release(mStarSRV);
+    TextureManagerD3D11 decoder;
+    decoder.Initialize(mDevice->Device());
+    std::vector<uint8_t> image;
+    uint32_t w = 0, h = 0;
+    if (!decoder.LoadWicRgba8(std::wstring(path.begin(), path.end()), image, w, h) || !w || !h)
+    {
+        std::printf("Star map missing: %s\n", path.c_str());
+        return;
+    }
+    std::vector<uint8_t> grey((size_t)w * h);
+    for (size_t i = 0; i < grey.size(); ++i)
+        grey[i] = image[i * 4];
+    D3D11_TEXTURE2D_DESC td{};
+    td.Width = w;
+    td.Height = h;
+    td.MipLevels = 1;
+    td.ArraySize = 1;
+    td.Format = DXGI_FORMAT_R8_UNORM;
+    td.SampleDesc.Count = 1;
+    td.Usage = D3D11_USAGE_IMMUTABLE;
+    td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    D3D11_SUBRESOURCE_DATA init{ grey.data(), w, 0 };
+    ID3D11Texture2D* texture = nullptr;
+    if (SUCCEEDED(mDevice->Device()->CreateTexture2D(&td, &init, &texture)))
+        mDevice->Device()->CreateShaderResourceView(texture, nullptr, &mStarSRV);
+    Release(texture);
+}
+
 void CinematicD3D11::LoadMaterials(const CinematicSettings& s)
 {
     mMaterialsLoaded = s.materialFolder;
@@ -424,6 +459,8 @@ void CinematicD3D11::Render(RenderDeviceD3D11& device, const CinematicSettings& 
 
     if (s.materialFolder != mMaterialsLoaded && !s.materials.empty())
         LoadMaterials(s);
+    if (s.starMap != mStarsLoaded)
+        LoadStars(s.starMap);
 
     std::string error;
     ID3D11PixelShader* psSurface = mFullscreen.GetOrCreatePS(device, *mCache, mSurfacePath, "PSMain", {}, &error);
@@ -473,6 +510,7 @@ void CinematicD3D11::Render(RenderDeviceD3D11& device, const CinematicSettings& 
         Set4(f.lampPos[i], l.position[0], l.position[1], l.position[2], l.range);
         Set4(f.lampRgb[i], l.color[0], l.color[1], l.color[2], 0.0f);
     }
+    Set4(f.stars, s.siderealTime, 0.0f, 0.0f, 0.0f);
     Update(ctx, mFrameCB, f);
 
     ctx->PSSetConstantBuffers(5, 1, &mFrameCB);
@@ -508,6 +546,7 @@ void CinematicD3D11::Render(RenderDeviceD3D11& device, const CinematicSettings& 
         const D3D11_VIEWPORT vp{ 0.0f, 0.0f, (float)mMirror.width, (float)mMirror.height, 0.0f, 1.0f };
         bindSurface(vp, mMirrorRaster, device.DSS(), psMirror);
         ctx->PSSetShaderResources(12, 1, &mSkyMap.srv);
+        ctx->PSSetShaderResources(4, 1, &mStarSRV);
         ctx->PSSetShaderResources(6, 3, mMaterialSRV);
         frame.drawMirrored();
         ctx->OMSetRenderTargets(0, nullptr, nullptr);
@@ -539,6 +578,7 @@ void CinematicD3D11::Render(RenderDeviceD3D11& device, const CinematicSettings& 
     bindSurface(full, device.RS(), mDepthEqual, psSurface);
     ID3D11ShaderResourceView* maps[3] = { mMirror.srv, mAo.srv, mSkyMap.srv };
     ctx->PSSetShaderResources(10, 3, maps);
+    ctx->PSSetShaderResources(4, 1, &mStarSRV);
     ctx->PSSetShaderResources(6, 3, mMaterialSRV);
     frame.drawScene();
     // Grass is left out of the prepass: occlusion then comes from the ground under

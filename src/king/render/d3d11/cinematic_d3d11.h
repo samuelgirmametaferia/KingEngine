@@ -111,6 +111,9 @@ private:
     ID3D11Texture2D* mMaterialTex[3] = {}; // colour, normal, packed AO/rough/metal
     ID3D11ShaderResourceView* mMaterialSRV[3] = {};
     std::string mMaterialsLoaded;
+    ID3D11ShaderResourceView* mStarSRV = nullptr;
+    std::string mStarsLoaded;
+    void LoadStars(const std::string& path);
     uint32_t mQuality = ~0u;
 
     Mat4x4 mPreviousViewProj;

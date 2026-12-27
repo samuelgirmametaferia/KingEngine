@@ -74,6 +74,8 @@ struct CinematicSettings
     float keyDirection[3] = { 0.3f, 0.6f, -0.7f }; // toward whatever casts shadows
     float keyColor[3] = { 3.0f, 3.0f, 3.0f };
     float starBrightness = 0.0f;
+    float siderealTime = 0.0f; // radians, turns the star map
+    std::string starMap;       // grey, square root of brightness
     float seconds = 0.0f;
 
     // Horizontal mirrors in priority order; only one is rendered per frame.

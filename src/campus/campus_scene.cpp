@@ -109,6 +109,7 @@ public:
         mSettings.grassField = &mGrass;
         // Order matches PbrLayerOf in campus.hlsl.
         mSettings.materialFolder = assets + "/pbr";
+        mSettings.starMap = assets + "/stars.png";
         mSettings.materials = { "limestone", "lawn", "paving", "granite", "asphalt", "bark", "wood", "bronze", "roof" };
 
         const campus::ReflectionPlane* planes[2] = { &mCampus.pool, &mCampus.river };
@@ -331,6 +332,7 @@ private:
         const float blue = Smooth(1.0f, -4.0f, elevation) * Smooth(-18.0f, -7.0f, elevation);
         const float lamps = Smooth(5.0f, -1.0f, elevation);
         s.starBrightness = Smooth(-7.0f, -16.0f, elevation);
+        s.siderealTime = (mHours + 0.5f) * (6.2831853f / 24.0f); // an evening in early autumn
         s.exposure = day * 0.88f + golden * 0.95f + night * (1.55f + 0.20f * blue);
         s.targetLuminance = day * 0.22f + golden * 0.17f + night * (0.045f + 0.03f * blue);
         s.fogDensity = day * 0.0009f + golden * 0.0022f + night * 0.00012f;

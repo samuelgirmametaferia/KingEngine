@@ -31,3 +31,7 @@ Models in models/, converted with src/campus/tools/convert_model.py (simplified,
 |---|---|
 | bench.kmesh | https://polyhaven.com/a/modular_street_seating |
 | shrub0.kmesh to shrub3.kmesh | https://polyhaven.com/a/shrub_02 |
+
+stars.png is baked by tools/bake_stars.swift from the 4K celestial star map of
+Deep Star Maps 2020, https://svs.gsfc.nasa.gov/4851. Credit: NASA/Goddard Space
+Flight Center Scientific Visualization Studio. Gaia DR2: ESA/Gaia/DPAC.

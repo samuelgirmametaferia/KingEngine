@@ -239,24 +239,17 @@ float4 PSVolume(FSOut i) : SV_TARGET
         float window = 1.0f - h2 / (range * range);
         sum += gLampRgb[k].rgb * (integral * window * window * 1.3f);
 
-        // The lantern throws most of its light down: a soft cone under each lamp.
-        const float reach = 4.5f;
+        // Damp evening air makes a round glow about each globe, brightest at the
+        // glass and gone by a few metres.
+        const float reach = 3.2f;
         if (h2 >= reach * reach) continue;
+        float near = sqrt(h2 + 0.12f);
         float width = sqrt(reach * reach - h2);
         float a = max(along - width, 0.0f);
-        float stride = (min(along + width, dist) - a) / 8.0f;
-        if (stride <= 0.0f) continue;
-        float cone = 0.0f;
-        float s = a + stride * Jitter(i.pos.xy);
-        for (int n = 0; n < 8; ++n)
-        {
-            float3 v = gEye.xyz + dir * s - gLampPos[k].xyz;
-            float d2 = dot(v, v);
-            float down = -v.y / sqrt(d2 + 0.0001f);
-            cone += smoothstep(0.62f, 0.86f, down) * saturate(1.0f - d2 / (reach * reach)) / (0.6f + d2 * 0.35f);
-            s += stride;
-        }
-        sum += gLampRgb[k].rgb * (cone * stride * 4.5f);
+        float b = min(along + width, dist);
+        if (b <= a) continue;
+        float fade = 1.0f - sqrt(h2) / reach;
+        sum += gLampRgb[k].rgb * ((atan((b - along) / near) - atan((a - along) / near)) / near * fade * fade * fade * 2.4f);
     }
     return float4(sum, dist);
 }
@@ -376,10 +369,13 @@ float4 PSTaa(FSOut i) : SV_TARGET
 
     float3 history = Compress(gThird.SampleLevel(gLinearSampler, from, 0.0f).rgb);
     float moving = saturate(length(motion * gScreen.xy) * 0.5f);
-    // A still camera may keep more of the neighbourhood's spread than a moving one.
-    float spread = lerp(2.2f, 1.0f, moving);
-    history = clamp(history, max(lo, mean - deviation * spread), min(hi, mean + deviation * spread));
-    float3 result = lerp(history, current, lerp(0.07f, 0.16f, moving));
+    // Jitter moves thin detail in and out of the neighbourhood, so a still picture
+    // that clamps tightly blinks. Trust history more the less the pixel moves.
+    float spread = lerp(5.0f, 1.0f, moving);
+    float3 low3 = mean - deviation * spread;
+    float3 high3 = mean + deviation * spread;
+    history = clamp(history, lerp(low3, max(lo, low3), moving), lerp(high3, min(hi, high3), moving));
+    float3 result = lerp(history, current, lerp(0.05f, 0.16f, moving));
     return float4(Expand(result), 1.0f);
 }
 

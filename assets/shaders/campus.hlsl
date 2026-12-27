@@ -312,9 +312,10 @@ static Surf MakeSurface(int id, float3 p, float3 n, float3 tint, float rough, fl
         float shade = 1.0f + (tone - 0.5f) * 0.20f * blockKeep + (mott - 0.5f) * 0.22f + (mid - 0.5f) * 0.14f + (grain - 0.5f) * 0.20f;
         float warm = (Hash13(float3(col + 31.0f, row, 5.0f)) - 0.5f) * blockKeep;
         s.albedo = s.albedo * shade * float3(1.0f + warm * 0.06f, 1.0f, 1.0f - warm * 0.08f);
-        float streak = NoiseAA(float3(uu * 2.3f, v * 0.16f, ax * 9.0f), 1.0f, fw);
-        float stain = smoothstep(0.52f, 0.85f, streak) * NoiseAA(p, 0.09f, fw) * (1.0f - ay);
-        s.albedo = lerp(s.albedo, s.albedo * float3(0.60f, 0.59f, 0.57f), stain);
+        // Streaks gather in places rather than running evenly along every wall.
+        float streak = NoiseAA(float3(uu * 1.1f + NoiseAA(p, 0.5f, fw) * 2.5f, v * 0.11f, ax * 9.0f), 1.0f, fw);
+        float stain = smoothstep(0.66f, 0.95f, streak) * smoothstep(0.55f, 0.85f, NoiseAA(p, 0.07f, fw)) * (1.0f - ay);
+        s.albedo = lerp(s.albedo, s.albedo * float3(0.74f, 0.73f, 0.70f), stain);
         float soil = saturate(1.0f - (p.y - 0.1f) * 0.8f) * (0.4f + 0.6f * mid);
         s.albedo = s.albedo * (1.0f - soil * 0.35f);
         joint *= 1.0f - PbrAmount();
@@ -365,19 +366,23 @@ static Surf MakeSurface(int id, float3 p, float3 n, float3 tint, float rough, fl
         float3 g = lerp(float3(0.040f, 0.072f, 0.022f), float3(0.088f, 0.122f, 0.036f), patch);
         g = lerp(g, float3(0.150f, 0.135f, 0.062f), smoothstep(0.52f, 0.86f, mid) * 0.32f); // dry patches
         g = lerp(g, float3(0.030f, 0.062f, 0.026f), smoothstep(0.55f, 0.80f, NoiseAA(p, 0.37f, fw)) * 0.6f); // clover
-        g = g * (1.0f + stripe * 0.16f + (tuft - 0.5f) * 0.45f);
+        g = lerp(g, g * float3(1.30f, 1.12f, 0.70f), smoothstep(0.45f, 0.80f, NoiseAA(p, 0.23f, fw)) * 0.7f); // thinner, sun-tired turf
+        g = g * (1.0f + stripe * 0.24f + (tuft - 0.5f) * 0.45f);
         g = g * 1.4f; // keeps shaded turf readable against the pale stone
         if (id == M_BLADE)
         {
-            float t = saturate(p.y / 0.09f);
-            s.albedo = g * (0.55f + 1.15f * t);
+            // tint: tuft shade, blade shade and how far up the blade this is.
+            float t = tint.z;
+            float3 blade = lerp(g, g * float3(1.35f, 1.18f, 0.72f), tint.x * tint.x);
+            s.albedo = blade * (0.55f + 0.85f * t) * (0.85f + 0.3f * tint.y);
             s.trans = 0.5f;
-            s.ao = 0.55f + 0.45f * t;
-            s.rough = 0.6f;
+            s.ao = 0.62f + 0.38f * t;
+            s.rough = 0.62f;
         }
         else
         {
-            s.albedo = g * (0.75f + 0.5f * fine) * 0.92f;
+            // Matched to the blades' average, so gaps between them never read as bare.
+            s.albedo = g * (0.75f + 0.5f * fine) * 1.02f;
             s.normal = Bump(p, n, 18.0f, 0.9f, fw);
             s.rough = 0.95f;
         }
@@ -768,11 +773,13 @@ cbuffer FrameCB : register(b5)
     float4 gSH[9];
     float4 gLampPos[24];
     float4 gLampRgb[24];
+    float4 gStars;    // x local sidereal time in radians
 };
 
-Texture2D<float4> gReflectionMap : register(t10); // half resolution mirrored view
+Texture2D<float4> gReflectionMap : register(t10); // mirrored view, with mips
 Texture2D<float4> gAoMap : register(t11);         // r occlusion, g distance
 Texture2D<float4> gSkyMap : register(t12);        // lat-long radiance, rough levels in the mips
+Texture2D<float4> gStarMap : register(t4);        // star brightness, square root, celestial lat-long
 SamplerState gWrapSampler : register(s6);         // anisotropic, repeating
 SamplerState gClampSampler : register(s7);
 
@@ -795,20 +802,26 @@ static float3 SkyColor(float3 d, float3 sunDir)
     sky += SunTransmittance(sunDir.y) * (smoothstep(0.99990f, 0.99996f, mu) * 30.0f * smoothstep(-0.02f, 0.02f, sunDir.y));
     if (gSun.w > 0.0f && d.y > 0.0f)
     {
-        float3 c = floor(d * 330.0f);
-        float h = Hash13(c);
-        if (h > 0.9972f)
-        {
-            float3 f = d * 330.0f - c - float3(0.5f, 0.5f, 0.5f);
-            sky += float3(0.85f, 0.9f, 1.0f) * (saturate(1.0f - length(f) * 1.7f) * gSun.w * (h - 0.9972f) * 520.0f * saturate(d.y * 5.0f));
-        }
+        // The real sky for Boston's latitude, from a star catalogue map in
+        // celestial coordinates; gStars.x turns it to the hour.
+        const float sinLat = 0.6738f, cosLat = 0.7389f;
+        float sinDec = sinLat * d.y + cosLat * d.z;
+        float hourAngle = atan2(-d.x, cosLat * d.y - sinLat * d.z);
+        float2 uv = float2(frac(0.5f - (gStars.x - hourAngle) * 0.15915494f), acos(clamp(sinDec, -1.0f, 1.0f)) * 0.31830989f);
+        float star = gStarMap.SampleLevel(gWrapSampler, uv, 0.0f).r;
+        // Haze takes the low ones and cloud (brighter than clear sky) hides the rest.
+        float clear = saturate((0.050f - dot(sky, float3(0.2f, 0.7f, 0.1f))) * 30.0f);
+        sky += float3(0.86f, 0.91f, 1.0f) * (star * star * star * 2.6f * gSun.w * clear * smoothstep(0.03f, 0.35f, d.y));
         float mm = dot(d, MoonDir());
-        if (mm > 0.99990f)
+        if (mm > 0.99995f)
         {
-            float crater = 0.65f + 0.5f * Fbm4(d * 320.0f);
-            sky += float3(1.5f, 1.55f, 1.65f) * (smoothstep(0.99990f, 0.99993f, mm) * crater * gSun.w);
+            // A small crisp disc with faint seas and a slightly darker limb.
+            float3 face = (d - MoonDir() * mm) * 125.0f;
+            float r2 = saturate(dot(face, face));
+            float seas = 1.0f - 0.34f * smoothstep(0.42f, 0.70f, Fbm4(face * 2.1f + float3(3.0f, 1.0f, 7.0f)));
+            sky += float3(1.35f, 1.36f, 1.34f) * (smoothstep(0.999968f, 0.999976f, mm) * seas * (1.0f - 0.25f * r2 * r2) * gSun.w);
         }
-        sky += float3(0.10f, 0.12f, 0.18f) * (pow(saturate(mm), 600.0f) * gSun.w);
+        sky += float3(0.07f, 0.08f, 0.11f) * (pow(saturate(mm), 2500.0f) * gSun.w);
     }
     return sky;
 }
@@ -949,7 +962,8 @@ cbuffer GrassCB : register(b7)
 Texture2D<float4> gGrassMap : register(t1); // r density, g height / 0.4 m
 SamplerState gGrassSampler : register(s0);
 
-// One curved blade of three triangles per nine vertices; see GrassD3D11.
+// One cut blade of two triangles per six vertices; see GrassD3D11. Blades grow
+// in tufts that share height, lean and colour, the way turf does.
 VSOut VSGrass(uint vid : SV_VertexID, uint iid : SV_InstanceID)
 {
     VSOut o;
@@ -961,8 +975,8 @@ VSOut VSGrass(uint vid : SV_VertexID, uint iid : SV_InstanceID)
     o.flags = 1u; // receives shadows
 
     float4 tile = gGrassTiles[iid];
-    uint blade = vid / 9u;
-    uint corner = vid - blade * 9u;
+    uint blade = vid / 6u;
+    uint corner = vid - blade * 6u;
     // A low discrepancy sequence: any leading run of blades covers the tile evenly,
     // so thinning is just drawing fewer.
     float b = (float)blade;
@@ -970,7 +984,7 @@ VSOut VSGrass(uint vid : SV_VertexID, uint iid : SV_InstanceID)
     float3 base = float3(tile.x + spot.x * gGrassParams.y, 0.0f, tile.y + spot.y * gGrassParams.y);
 
     float dist = length(base - gCameraPos);
-    float keep = min(pow(9.0f / max(dist, 0.1f), 1.4f), 1.0f);
+    float keep = min(pow(10.0f / max(dist, 0.1f), 1.4f), 1.0f);
     float fade = saturate((keep - b / gGrassParams.z) / (0.2f * keep)) * saturate((gGrassParams.w - dist) / (0.3f * gGrassParams.w));
     if (fade <= 0.0f) return o;
     float2 cell = gGrassMap.SampleLevel(gGrassSampler, (base.xz - gGrassMapInfo.xy) * gGrassMapInfo.zw, 0.0f).rg;
@@ -980,35 +994,45 @@ VSOut VSGrass(uint vid : SV_VertexID, uint iid : SV_InstanceID)
     float h1 = Hash13(float3(base.x * 37.0f, base.z * 37.0f, 2.0f));
     float h2 = Hash13(float3(base.x * 37.0f, base.z * 37.0f, 3.0f));
     float h3 = Hash13(float3(base.x * 37.0f, base.z * 37.0f, 4.0f));
+    float2 tuft = floor(base.xz * 9.0f + float2(h2, h3) * 0.6f);
+    float t0 = Hash13(float3(tuft.x, tuft.y, 5.0f));
+    float t1 = Hash13(float3(tuft.x, tuft.y, 6.0f));
 
     float nominal = cell.g * 0.4f;
     float longness = saturate((nominal - 0.06f) / 0.09f);
     float clump = Noise3(base * 2.3f);
-    float height = nominal * 1.9f * (0.6f + 0.8f * h0) * (0.65f + 0.7f * clump) * fade;
+    float height = nominal * 1.05f * (0.75f + 0.35f * h0 + 0.3f * t0) * (0.75f + 0.5f * clump) * fade;
     // Fewer blades further out, each wider, so the lawn keeps its cover.
-    float width = 0.0056f * min(1.0f / sqrt(keep), 4.0f) * (0.75f + 0.5f * h1);
+    float width = 0.0058f * min(1.0f / sqrt(keep), 5.0f) * (0.75f + 0.5f * h1);
 
-    float angle = h2 * 6.2831853f;
+    float angle = t1 * 6.2831853f + (h2 - 0.5f) * 2.6f;
     float2 side = float2(cos(angle), sin(angle));
-    float2 lean = float2(-side.y, side.x) * (height * (0.25f + 0.6f * h3));
+    float2 lean = float2(-side.y, side.x) * (height * (0.2f + 0.9f * h3));
     // Gusts roll across the grass; long blades bend with them, mown ones barely stir.
     float2 wind = float2(0.86f, 0.51f);
     float t = gGrassParams.x;
     float gust = sin(t * 1.4f - dot(base.xz, wind) * 0.55f) + 0.5f * sin(t * 3.1f - dot(base.xz, float2(-0.3f, 0.95f)) * 1.7f + h0 * 2.0f);
-    float2 bend = lean + wind * (gust * height * (0.04f + 0.36f * longness));
+    float2 bend = lean + wind * (gust * height * (0.05f + 0.36f * longness));
 
-    float along = corner < 2u || corner == 3u ? 0.0f : (corner == 8u ? 1.0f : 0.55f);
-    float across = corner == 0u || corner == 3u || corner == 5u || corner == 6u ? -1.0f : (corner == 8u ? 0.0f : 1.0f);
+    // A blade seen edge on would vanish into a thread, so it shows a little more.
+    float2 toEye = normalize(gCameraPos.xz - base.xz + float2(0.0001f, 0.0f));
+    width *= 1.0f + 0.9f * abs(dot(side, toEye));
+
+    float along = corner == 0u || corner == 1u || corner == 3u ? 0.0f : 1.0f;
+    float across = corner == 0u || corner == 3u || corner == 5u ? -1.0f : 1.0f;
     float3 pos = base;
-    pos.xz += bend * (along * along) + side * (across * width * (1.0f - 0.3f * along));
-    pos.y = height * along * (1.0f - 0.18f * along);
+    pos.xz += bend * along + side * (across * width * (1.0f - (0.45f + 0.35f * longness) * along));
+    pos.y = height * along;
 
     float3 n = normalize(cross(float3(side.x, 0.0f, side.y), float3(bend.x, height, bend.y)));
     if (dot(n, gCameraPos - pos) < 0.0f) n = -n;
+    // Rounded across the blade, and lit mostly like the lawn it covers.
+    n = normalize(n + float3(side.x, 0.0f, side.y) * (across * 0.6f) + float3(0.0f, 1.1f, 0.0f));
 
     o.pos = mul(float4(pos, 1.0f), gViewProj);
     o.wpos = pos;
-    o.nrm = normalize(n * 0.85f + float3(0.0f, 1.0f, 0.0f)); // lit mostly like the lawn it covers
+    o.nrm = n;
+    o.albedo.rgb = float3(t0, h1, along);
     return o;
 }
 
@@ -1222,8 +1246,8 @@ float4 PSMain(VSOut i) : SV_TARGET
         // Reading a blurred level under them keeps bright windows from crawling.
         float river = i.wpos.y < -0.5f ? 1.0f : 0.0f;
         float grazing = saturate(1.0f - abs(gCameraPos.y - i.wpos.y) / dist * 4.0f);
-        float lod = 0.7f + river * 1.2f + grazing * 0.8f + saturate(dist / 120.0f);
-        float2 smear = float2(0.0f, gScreen.w * (1.5f + river * 3.0f + grazing * 2.0f));
+        float lod = 0.45f + river * 1.45f + grazing * 0.3f + saturate(dist / 250.0f);
+        float2 smear = float2(0.0f, gScreen.w * (0.9f + river * 3.6f + grazing * 0.8f));
         for (int k = -2; k <= 2; ++k)
         {
             float3 tap = gReflectionMap.SampleLevel(gClampSampler, uv + smear * (float)k, lod).rgb;
