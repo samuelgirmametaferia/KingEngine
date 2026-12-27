@@ -1,5 +1,6 @@
 #pragma once
 
+#include "cutout_d3d11.h"
 #include "../cinematic.h"
 #include "fullscreen_pass_d3d11.h"
 #include "grass_d3d11.h"
@@ -45,6 +46,9 @@ public:
         // Draws the scene as seen by the camera, or its mirrored counterpart.
         std::function<void()> drawScene;
         std::function<void()> drawMirrored;
+        const CutoutD3D11* cutout = nullptr; // alpha tested meshes, drawn after the solid ones
+        std::function<void()> drawCutouts;
+        std::function<void()> drawCutoutsMirrored;
     };
 
     CinematicD3D11() = default;

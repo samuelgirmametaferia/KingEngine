@@ -39,6 +39,7 @@ struct MeshData
     };
     std::vector<Vtx> v;
     std::vector<uint32_t> idx;
+    std::vector<float> card; // cutout meshes: four per vertex, see Mesh::card
 
     uint32_t Vert(V3 p, V3 n)
     {

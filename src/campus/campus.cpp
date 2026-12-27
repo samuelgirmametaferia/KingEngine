@@ -85,6 +85,8 @@ public:
                         remap[src] = (int)m.vertices.size();
                         used.push_back(src);
                         const auto& s = data.v[src];
+                        if (!data.card.empty())
+                            m.card.insert(m.card.end(), data.card.begin() + (size_t)src * 4, data.card.begin() + (size_t)src * 4 + 4);
                         m.vertices.push_back({ s.p.x, s.p.y, s.p.z, s.n.x, s.n.y, s.n.z });
                         lo = { min(lo.x, s.p.x), min(lo.y, s.p.y), min(lo.z, s.p.z) };
                         hi = { max(hi.x, s.p.x), max(hi.y, s.p.y), max(hi.z, s.p.z) };
@@ -1331,6 +1333,7 @@ Placed LoadPlaced(Builder& b, const char* name)
         if (part.slot == kModelLeaf) look = { M_LEAF, { c.x * 3.6f, c.y * 3.3f, c.z * 5.0f }, 0.6f };
         if (part.slot == kModelTrunk) look = { M_BARK, { c.x, c.y, c.z }, 0.95f };
         if (part.slot == kModelBark) look = { M_BARK, { c.x * 0.8f, c.y * 0.8f, c.z * 0.8f }, 0.95f };
+        if (part.slot == kModelCard) look = { M_CARD, { 1.0f, 1.0f, 1.0f }, 0.68f };
         Placed::Part placed{ look, {} };
         for (int level = 0; level < kLodLevels; ++level)
         {
@@ -1345,7 +1348,22 @@ Placed LoadPlaced(Builder& b, const char* name)
 void Place(Builder& b, const Placed& model, V3 pos, float yaw, float scale, float near, float far)
 {
     const int level = StartLevel(pos.x, pos.z, near, far);
-    for (const Placed::Part& part : model.parts) Detailed(b, part.mesh, part.look, pos, yaw, scale, level, near, far);
+    for (const Placed::Part& part : model.parts)
+    {
+        if (part.look.id != M_CARD)
+        {
+            Detailed(b, part.mesh, part.look, pos, yaw, scale, level, near, far);
+            continue;
+        }
+        for (int k = 0; k < kLodLevels; ++k)
+        {
+            const Entity mesh = part.mesh[(size_t)k];
+            const Entity e = b.Instance(mesh, part.look, pos, yaw, scale);
+            // The shader reads the level from here (CardKeep in campus.hlsl).
+            b.scene.reg.renderers.TryGet(e)->material.metallic = 0.25f * (float)(k + 1);
+            b.campus.lods.push_back({ e, { mesh, mesh, mesh }, pos.x, pos.z, near, far, (uint8_t)level, (int8_t)k });
+        }
+    }
 }
 
 void Planting(Builder& b)
@@ -1373,7 +1391,8 @@ void Planting(Builder& b)
         }
     Look tip[kTreeKinds];
     for (int k = 0; k < kTreeKinds; ++k) tip[k] = { M_LEAF, { leaf[k].tint.x * 1.45f, leaf[k].tint.y * 1.3f, leaf[k].tint.z * 0.8f }, 0.6f };
-    // Scanned oaks line the court; the procedural trees stand everywhere else and are the fallback.
+    // Scanned oaks stand wherever the survey has a tree; the procedural ones are the
+    // fallback if the models are missing.
     const Placed oaks[3] = { LoadPlaced(b, "oak0"), LoadPlaced(b, "oak1"), LoadPlaced(b, "oak2") };
     Rng r{ 77u };
     for (const survey::Point& t : survey::trees)
@@ -1388,10 +1407,10 @@ void Planting(Builder& b)
         const int level = StartLevel(t.x, t.z, 32.0f, 85.0f);
         const V3 p(t.x, 0, t.z);
         const Placed& oak = oaks[(int)(yaw * 3.0f) % 3];
-        if (std::fabs(t.x) < 60 && t.z > -80 && t.z < 72 && oak)
+        if (oak)
         {
-            Place(b, oak, p, yaw, scale * 1.08f, 30.0f, 85.0f);
-            b.Post(t.x, t.z, 0.55f * scale, 0, 4);
+            Place(b, oak, p, yaw, scale * 1.08f, 31.0f, 84.0f);
+            if (std::fabs(t.x) < 101 && t.z > -174 && t.z < 137) b.Post(t.x, t.z, 0.55f * scale, 0, 4);
             continue;
         }
         Detailed(b, wood[kind][v], kind == 3 ? birchBark : bark, p, yaw, scale, level, 32.0f, 85.0f);
@@ -1407,6 +1426,12 @@ void Planting(Builder& b)
         const int kind = (int)(r.F() * 3.999f);
         const V3 at(x, 0, -566.0f - r.R(0.0f, 9.0f));
         const float yaw = r.R(0, 6.28f), scale = r.R(0.8f, 1.15f);
+        if (const Placed& oak = oaks[kind % 3])
+        {
+            // Across the river: the coarsest level only.
+            for (const Placed::Part& part : oak.parts) b.Instance(part.mesh[2], part.look, at, yaw, scale, 0, false);
+            continue;
+        }
         b.Instance(wood[kind][0][2], bark, at, yaw, scale, 0, false);
         b.Instance(leaves[kind][0][2], leaf[kind], at, yaw, scale, 0, false);
         b.Instance(tips[kind][0][2], tip[kind], at, yaw, scale, 0, false);
@@ -1995,6 +2020,18 @@ void Campus::Update(Scene& scene, const Float3& camera, double seconds)
     {
         const float dx = item.x - camera.x, dz = item.z - camera.z;
         const float d = std::sqrt(dx * dx + dz * dz + camera.y * camera.y * 0.25f);
+        if (item.fade >= 0)
+        {
+            // The ranges hold those of CardKeep in campus.hlsl; the level that covers
+            // most of the pixels casts the shadow.
+            const bool shown = item.fade == 0 ? d < 35.5f : item.fade == 1 ? d > 26.5f && d < 92.5f : d > 75.5f;
+            if (MeshRenderer* r = scene.reg.renderers.TryGet(item.entity))
+            {
+                r->mesh = shown ? item.mesh[0] : kInvalidEntity;
+                r->castsShadows = item.fade == (d < 31.0f ? 0 : d < 84.0f ? 1 : 2);
+            }
+            continue;
+        }
         // A margin either side of each boundary keeps an object from flickering between two meshes.
         int level = item.level;
         if (level == 0 && d > item.nearDistance * 1.1f) level = 1;

@@ -1224,6 +1224,19 @@ void RenderSystemD3D11::EnsureMeshBuffers(RenderDeviceD3D11& device, Mesh& mesh)
         (void)d->CreateBuffer(&bd, &init, &mesh.vb);
     }
 
+    if (!mesh.cardVb && !mesh.card.empty())
+    {
+        D3D11_BUFFER_DESC bd{};
+        bd.Usage = D3D11_USAGE_IMMUTABLE;
+        bd.ByteWidth = (UINT)(mesh.card.size() * sizeof(float));
+        bd.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+
+        D3D11_SUBRESOURCE_DATA init{};
+        init.pSysMem = mesh.card.data();
+
+        (void)d->CreateBuffer(&bd, &init, &mesh.cardVb);
+    }
+
     if (!mesh.ib && !mesh.indices.empty())
     {
         D3D11_BUFFER_DESC bd{};
@@ -1802,6 +1815,18 @@ void RenderSystemD3D11::RenderGeometryPass(
 
     Mat4x4 cascadeViewProj[kMaxCascades] = {};
     bool doShadows = false;
+    if (settings.cinematic && !settings.cinematic->cutoutAtlas.empty())
+    {
+        if (!mCutout)
+        {
+            mCutout = std::make_unique<CutoutD3D11>();
+            if (!mCutout->Initialize(device.Device(), *mShaderCache, mShaderDir + L"\\campus.hlsl"))
+                std::printf("Cutout materials failed to initialise.\n");
+        }
+        mCutout->SetAtlas(device.Device(), settings.cinematic->cutoutAtlas);
+        mShadows->SetCutout(mCutout.get());
+    }
+
     ID3D11ShaderResourceView* shadowSrv = nullptr;
     ID3D11SamplerState* shadowSamplerPoint = nullptr;
     ID3D11SamplerState* shadowSamplerLinear = nullptr;
@@ -2062,6 +2087,7 @@ void RenderSystemD3D11::RenderGeometryPass(
                     current = {};
                     current.vb = sp->mesh->vb;
                     current.ib = sp->mesh->ib;
+                    current.cardVb = sp->mesh->cardVb;
                     current.indexCount = (uint32_t)sp->mesh->indices.size();
                     current.vertexCount = (uint32_t)sp->mesh->vertices.size();
                     current.startInstance = (uint32_t)mShadowInstancesScratch.size();
@@ -2685,12 +2711,17 @@ PointShadowPassDone:
         std::memcpy((InstanceData*)instances.pData + mainCount, mirrorList.instances.data(), mirrorList.instances.size() * sizeof(InstanceData));
         ctx->Unmap(mInstanceVB, 0);
 
-        auto draw = [&](const PreparedFrame& list, const std::vector<const MaterialGpu*>& materials, uint32_t firstInstance)
+        auto draw = [&](const PreparedFrame& list, const std::vector<const MaterialGpu*>& materials, uint32_t firstInstance, bool cutout)
         {
             for (const Batch& b : list.batches)
             {
-                if (!b.mesh || !b.mesh->vb || !b.mesh->ib)
+                if (!b.mesh || !b.mesh->vb || !b.mesh->ib || b.mesh->card.empty() == cutout)
                     continue;
+                if (cutout)
+                {
+                    const UINT stride = 4 * sizeof(float), offset = 0;
+                    ctx->IASetVertexBuffers(2, 1, &b.mesh->cardVb, &stride, &offset);
+                }
                 const MaterialGpu* mg = b.materialIndex < materials.size() ? materials[b.materialIndex] : nullptr;
                 ID3D11ShaderResourceView* albedo = mg && mg->albedoSRV ? mg->albedoSRV : mTextures.White();
                 ctx->PSSetShaderResources(5, 1, &albedo);
@@ -2719,8 +2750,11 @@ PointShadowPassDone:
             ctx->VSSetConstantBuffers(0, 1, &mCameraCB);
             ctx->PSSetConstantBuffers(0, 1, &mCameraCB);
         };
-        out.drawScene = [&]() { draw(frame, frameMaterials, 0u); };
-        out.drawMirrored = [&]() { draw(mirrorList, mirrorMaterials, (uint32_t)mainCount); };
+        out.drawScene = [&]() { draw(frame, frameMaterials, 0u, false); };
+        out.drawMirrored = [&]() { draw(mirrorList, mirrorMaterials, (uint32_t)mainCount, false); };
+        out.cutout = mCutout && mCutout->Ready() ? mCutout.get() : nullptr;
+        out.drawCutouts = [&]() { draw(frame, frameMaterials, 0u, true); };
+        out.drawCutoutsMirrored = [&]() { draw(mirrorList, mirrorMaterials, (uint32_t)mainCount, true); };
         device.EndGpuEvent();
         mCinematic->Render(device, cinematic, out);
         return;
@@ -3189,6 +3223,11 @@ void RenderSystemD3D11::ReleaseSceneMeshBuffers(Scene& scene)
         {
             m->ib->Release();
             m->ib = nullptr;
+        }
+        if (m->cardVb)
+        {
+            m->cardVb->Release();
+            m->cardVb = nullptr;
         }
     }
 }

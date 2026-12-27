@@ -110,6 +110,7 @@ public:
         // Order matches PbrLayerOf in campus.hlsl.
         mSettings.materialFolder = assets + "/pbr";
         mSettings.starMap = assets + "/stars.png";
+        mSettings.cutoutAtlas = mCampus.modelDirectory + "/oak_leaves.png";
         mSettings.materials = { "limestone", "lawn", "paving", "granite", "asphalt", "bark", "wood", "bronze", "roof" };
 
         const campus::ReflectionPlane* planes[2] = { &mCampus.pool, &mCampus.river };

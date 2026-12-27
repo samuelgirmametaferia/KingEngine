@@ -17,6 +17,7 @@
 #define M_PAVER 7
 #define M_BARK 8
 #define M_LEAF 9
+#define M_CARD 24 // leaf cards cut out of an atlas; the atlas colour arrives as the tint
 #define M_HEDGE 10
 #define M_WATER 11
 #define M_BRONZE 12
@@ -432,6 +433,12 @@ static Surf MakeSurface(int id, float3 p, float3 n, float3 tint, float rough, fl
             s.ao = 0.55f + 0.45f * saturate(p.y / 1.0f);
             s.trans = 0.3f;
         }
+    }
+    else if (id == M_CARD)
+    {
+        s.albedo = tint;
+        s.trans = 0.6f;
+        s.rough = 0.68f;
     }
     else if (id == M_WATER)
     {
@@ -952,6 +959,136 @@ VSOut VSMain(VSIn v)
     return o;
 }
 
+// ---- leaf cards ---------------------------------------------------------------
+// Alpha tested foliage. The same vertex shader serves the depth prepass, the lit
+// pass and the mirror, so their depths agree; see CutoutD3D11.
+Texture2D<float4> gCardAtlas : register(t3);
+SamplerState gCardSampler : register(s8);
+
+struct CardIn
+{
+    float3 pos : POSITION;
+    float3 nrm : NORMAL;
+    float4 iRow0 : TEXCOORD4;
+    float4 iRow1 : TEXCOORD5;
+    float4 iRow2 : TEXCOORD6;
+    float4 iRow3 : TEXCOORD7;
+    float4 nRow0 : TEXCOORD11;
+    float4 nRow1 : TEXCOORD12;
+    float4 nRow2 : TEXCOORD13;
+    float4 nRow3 : TEXCOORD14;
+    float4 albedo : COLOR0;
+    float2 rm : TEXCOORD8;
+    uint lightMask : TEXCOORD9;
+    uint flags : TEXCOORD10;
+    float4 card : TEXCOORD0; // u, v, half the light, a random number
+};
+
+struct CardOut
+{
+    float4 pos : SV_POSITION;
+    float3 wpos : TEXCOORD0;
+    float3 nrm : TEXCOORD1;
+    float4 albedo : COLOR0;
+    float2 rm : TEXCOORD2;
+    nointerpolation uint flags : TEXCOORD3;
+    float4 card : TEXCOORD4;
+    nointerpolation float2 keep : TEXCOORD5; // share of the dither pattern this level covers
+};
+
+static float4 CardPosition(CardIn v)
+{
+    float4 lp = float4(v.pos, 1.0f);
+    float4 w;
+    w.x = dot(lp, float4(v.iRow0.x, v.iRow1.x, v.iRow2.x, v.iRow3.x));
+    w.y = dot(lp, float4(v.iRow0.y, v.iRow1.y, v.iRow2.y, v.iRow3.y));
+    w.z = dot(lp, float4(v.iRow0.z, v.iRow1.z, v.iRow2.z, v.iRow3.z));
+    w.w = 1.0f;
+    return w;
+}
+
+// Detail levels hand over by distance, each pixel going to one or the other. The
+// roughness-metalness pair of a cutout instance carries its level: a quarter, a
+// half or three quarters; anything else is always drawn. The distances match
+// Campus::Update.
+static float2 CardKeep(float level, float3 origin)
+{
+    if (level < 0.1f || level > 0.9f) return float2(0.0f, 1.0f);
+    float2 to = float2(origin.x - gCameraPos.x, origin.z - gCameraPos.z);
+    float d = sqrt(dot(to, to) + gCameraPos.y * gCameraPos.y * 0.25f);
+    float mid = smoothstep(27.0f, 35.0f, d);
+    float far = smoothstep(76.0f, 92.0f, d);
+    if (level < 0.4f) return float2(0.0f, 1.0f - mid);
+    if (level < 0.6f) return float2(1.0f - mid, 1.0f - far);
+    return float2(1.0f - far, 1.0f);
+}
+
+CardOut VSCardMain(CardIn v)
+{
+    CardOut o;
+    float4 wpos = CardPosition(v);
+    o.pos = mul(wpos, gViewProj);
+    o.wpos = wpos.xyz;
+    float4 ln = float4(v.nrm, 0.0f);
+    o.nrm.x = dot(ln, float4(v.nRow0.x, v.nRow1.x, v.nRow2.x, v.nRow3.x));
+    o.nrm.y = dot(ln, float4(v.nRow0.y, v.nRow1.y, v.nRow2.y, v.nRow3.y));
+    o.nrm.z = dot(ln, float4(v.nRow0.z, v.nRow1.z, v.nRow2.z, v.nRow3.z));
+    o.albedo = v.albedo;
+    o.rm = v.rm;
+    o.flags = v.flags;
+    o.card = v.card;
+    o.keep = CardKeep(v.rm.y, v.iRow3.xyz);
+    return o;
+}
+
+struct CardShadowOut
+{
+    float4 pos : SV_POSITION;
+    float2 uv : TEXCOORD0;
+};
+
+CardShadowOut VSCardShadow(CardIn v)
+{
+    CardShadowOut o;
+    o.pos = mul(CardPosition(v), gShadowViewProj);
+    o.uv = v.card.xy;
+    return o;
+}
+
+static float4 CardCut(float2 uv, float2 pixel, float2 keep)
+{
+    float4 texel = gCardAtlas.Sample(gCardSampler, uv);
+    clip(texel.a - 0.5f);
+    float noise = frac(52.9829189f * frac(dot(pixel, float2(0.06711056f, 0.00583715f))));
+    if (noise < keep.x || noise >= keep.y) discard;
+    return texel;
+}
+
+void PSCardDepth(CardOut i) { CardCut(i.card.xy, i.pos.xy, i.keep); }
+
+void PSCardShadow(CardShadowOut i) { clip(gCardAtlas.Sample(gCardSampler, i.uv).a - 0.5f); }
+
+// The atlas leaves are a fresh studio green; the court's in summer are duller and
+// lean yellow-grey, and no two cards are quite alike.
+static float3 CardColor(float3 texel, float light, float hue, float3 tint)
+{
+    float grey = dot(texel, float3(0.30f, 0.59f, 0.11f));
+    float3 c = lerp(texel, grey * float3(1.08f, 1.02f, 0.70f), 0.30f);
+    float3 lean = lerp(float3(0.82f, 0.94f, 0.92f), float3(1.04f, 1.02f, 0.90f), hue);
+    lean = lerp(lean, float3(1.45f, 1.22f, 0.66f), smoothstep(0.86f, 1.0f, hue));
+    return c * lean * (light * 2.0f) * tint;
+}
+
+// Light the side that is seen: bent normals point out of the crown, which on the
+// far side is away from the viewer.
+static float3 CardNormal(float3 nrm, float3 wpos)
+{
+    float3 N = normalize(nrm);
+    float3 V = normalize(gCameraPos - wpos);
+    float facing = dot(N, V);
+    return facing < 0.1f ? normalize(N + V * (0.1f - facing)) : N;
+}
+
 // ---- grass --------------------------------------------------------------------
 cbuffer GrassCB : register(b7)
 {
@@ -1272,6 +1409,38 @@ float4 PSReflect(VSOut i) : SV_TARGET
     float shadow = 1.0f;
     if ((i.flags & 1u) != 0u && id != M_SKY) shadow = ShadowCoarse(i.wpos + N * 0.12f);
     float3 c = ShadeSurface(id, i.wpos, N, i.albedo.rgb, i.rm.x, gCameraPos, sunDir, shadow, float3(0.0f, 0.0f, 0.0f), 0.0f, float3(1.0f, 1.0f, 1.0f));
+    return float4(c, 1.0f);
+}
+
+float4 PSCardMain(CardOut i) : SV_TARGET
+{
+    // The depth prepass has already cut these out; only visible pixels arrive.
+    float3 texel = gCardAtlas.Sample(gCardSampler, i.card.xy).rgb;
+    float3 color = CardColor(texel, i.card.z, i.card.w, i.albedo.rgb);
+    float3 N = CardNormal(i.nrm, i.wpos);
+    float3 sunDir = SunDirection();
+    float shadow = 1.0f;
+    gThinSurface = 1.0f;
+    if ((i.flags & 1u) != 0u) shadow = ShadowVisibility(i.wpos, N, KeyDir(sunDir));
+    shadow = lerp(shadow, 1.0f, 0.7f * LampsOn(sunDir));
+    if (gCascadeSplitsNdc.w > 0.5f) return float4(shadow.xxx * 0.8f + 0.1f, 1.0f);
+    gPixelOcclusion = ScreenOcclusion(i.pos.xy, length(gCameraPos - i.wpos));
+    float3 c = ShadeSurface(M_CARD, i.wpos, N, color, i.rm.x, gCameraPos, sunDir, shadow, float3(0.0f, 0.0f, 0.0f), 0.0f,
+                            float3(1.0f, 1.0f, 1.0f));
+    return float4(c, 1.0f);
+}
+
+float4 PSCardReflect(CardOut i) : SV_TARGET
+{
+    clip(i.wpos.y - gKey.w - 0.005f);
+    float4 texel = CardCut(i.card.xy, i.pos.xy, i.keep);
+    float3 color = CardColor(texel.rgb, i.card.z, i.card.w, i.albedo.rgb);
+    float3 N = CardNormal(i.nrm, i.wpos);
+    float3 sunDir = SunDirection();
+    float shadow = 1.0f;
+    if ((i.flags & 1u) != 0u) shadow = ShadowCoarse(i.wpos + N * 0.12f);
+    float3 c = ShadeSurface(M_CARD, i.wpos, N, color, i.rm.x, gCameraPos, sunDir, shadow, float3(0.0f, 0.0f, 0.0f), 0.0f,
+                            float3(1.0f, 1.0f, 1.0f));
     return float4(c, 1.0f);
 }
 

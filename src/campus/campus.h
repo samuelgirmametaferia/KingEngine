@@ -163,6 +163,9 @@ struct Campus
         Entity mesh[3];
         float x, z, nearDistance, farDistance;
         uint8_t level;
+        // Leaf cards have an entity per level, shown only within its range while the
+        // shader dithers one into the next. -1 for everything that swaps meshes.
+        int8_t fade = -1;
     };
     std::vector<LodItem> lods;
 

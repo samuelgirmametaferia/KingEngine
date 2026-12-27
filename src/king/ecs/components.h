@@ -36,6 +36,11 @@ struct Mesh
     ID3D11Buffer* vb = nullptr; // owned by renderer; released when destroying scene/mesh
     ID3D11Buffer* ib = nullptr; // owned by renderer; released when destroying scene/mesh
 
+    // Cutout meshes only: per vertex, texture u and v, half the light reaching the
+    // card and a random number for its colour.
+    std::vector<float> card;
+    ID3D11Buffer* cardVb = nullptr;
+
     // Simple bounds for culling (optional)
     Float3 boundsCenter{ 0, 0, 0 };
     float boundsRadius = 1.0f;

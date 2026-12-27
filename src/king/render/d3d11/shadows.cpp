@@ -1,4 +1,5 @@
 #include "shadows.h"
+#include "cutout_d3d11.h"
 
 #include "../../render/shader.h"
 #include "../../ecs/components.h"
@@ -41,6 +42,59 @@ static king::Float3 NormalizeOrDefault(const king::Float3& v, const king::Float3
 
 namespace king::render::d3d11
 {
+
+namespace
+{
+
+// Draws one cascade's casters: solid meshes depth only, cutout meshes through their atlas.
+void DrawCasters(ID3D11DeviceContext* dc, const std::vector<ShadowsD3D11::DrawBatch>& batches, ID3D11Buffer* instanceVB, UINT instanceStride,
+                 const CutoutD3D11* cutout, ID3D11VertexShader* solid, ID3D11InputLayout* solidLayout, ID3D11RasterizerState* solidRaster)
+{
+    bool cards = false;
+    for (const ShadowsD3D11::DrawBatch& b : batches)
+    {
+        if (!b.vb || b.instanceCount == 0 || (b.cardVb && !(cutout && cutout->Ready())))
+            continue;
+        if (cards != (b.cardVb != nullptr))
+        {
+            cards = b.cardVb != nullptr;
+            if (cards)
+            {
+                cutout->BindShadow(dc);
+                dc->RSSetState(cutout->TwoSided());
+            }
+            else
+            {
+                dc->IASetInputLayout(solidLayout);
+                dc->VSSetShader(solid, nullptr, 0);
+                dc->PSSetShader(nullptr, nullptr, 0);
+                dc->RSSetState(solidRaster);
+            }
+        }
+
+        ID3D11Buffer* vbs[2] = { b.vb, instanceVB };
+        UINT strides[2] = { (UINT)sizeof(king::VertexPN), instanceStride };
+        UINT offsets[2] = { 0u, 0u };
+        dc->IASetVertexBuffers(0, 2, vbs, strides, offsets);
+        if (b.cardVb)
+        {
+            const UINT stride = 4 * sizeof(float), offset = 0;
+            dc->IASetVertexBuffers(2, 1, &b.cardVb, &stride, &offset);
+        }
+
+        if (b.ib && b.indexCount > 0)
+        {
+            dc->IASetIndexBuffer(b.ib, DXGI_FORMAT_R16_UINT, 0);
+            dc->DrawIndexedInstanced(b.indexCount, b.instanceCount, 0, 0, b.startInstance);
+        }
+        else if (b.vertexCount > 0)
+        {
+            dc->DrawInstanced(b.vertexCount, b.instanceCount, 0, b.startInstance);
+        }
+    }
+}
+
+} // namespace
 
 ShadowsD3D11::~ShadowsD3D11()
 {
@@ -594,27 +648,8 @@ void ShadowsD3D11::Render(
         // Shadow VS reads ShadowCB at b2.
         dc->VSSetConstantBuffers(2, 1, &mShadowCB[c]);
 
-        const std::vector<DrawBatch>& batches = batchesPerCascade[c];
-        for (const DrawBatch& b : batches)
-        {
-            if (!b.vb || b.instanceCount == 0)
-                continue;
-
-            ID3D11Buffer* vbs[2] = { b.vb, instanceVB };
-            UINT strides[2] = { (UINT)sizeof(king::VertexPN), (UINT)instanceStride };
-            UINT offsets[2] = { 0u, 0u };
-            dc->IASetVertexBuffers(0, 2, vbs, strides, offsets);
-
-            if (b.ib && b.indexCount > 0)
-            {
-                dc->IASetIndexBuffer(b.ib, DXGI_FORMAT_R16_UINT, 0);
-                dc->DrawIndexedInstanced(b.indexCount, b.instanceCount, 0, 0, b.startInstance);
-            }
-            else if (b.vertexCount > 0)
-            {
-                dc->DrawInstanced(b.vertexCount, b.instanceCount, 0, b.startInstance);
-            }
-        }
+        DrawCasters(dc, batchesPerCascade[c], instanceVB, (UINT)instanceStride, mCutout, mVSShadow, inputLayout,
+                    mTwoSided && mShadowRSTwoSided ? mShadowRSTwoSided : mShadowRS);
 
         ID3D11CommandList* cl = nullptr;
         if (SUCCEEDED(dc->FinishCommandList(FALSE, &cl)))
@@ -640,27 +675,8 @@ void ShadowsD3D11::Render(
                 ctx->PSSetShader(nullptr, nullptr, 0);
                 ctx->VSSetConstantBuffers(2, 1, &mShadowCB[c]);
 
-                const std::vector<DrawBatch>& batches = batchesPerCascade[c];
-                for (const DrawBatch& b : batches)
-                {
-                    if (!b.vb || b.instanceCount == 0)
-                        continue;
-
-                    ID3D11Buffer* vbs[2] = { b.vb, instanceVB };
-                    UINT strides[2] = { (UINT)sizeof(king::VertexPN), (UINT)instanceStride };
-                    UINT offsets[2] = { 0u, 0u };
-                    ctx->IASetVertexBuffers(0, 2, vbs, strides, offsets);
-
-                    if (b.ib && b.indexCount > 0)
-                    {
-                        ctx->IASetIndexBuffer(b.ib, DXGI_FORMAT_R16_UINT, 0);
-                        ctx->DrawIndexedInstanced(b.indexCount, b.instanceCount, 0, 0, b.startInstance);
-                    }
-                    else if (b.vertexCount > 0)
-                    {
-                        ctx->DrawInstanced(b.vertexCount, b.instanceCount, 0, b.startInstance);
-                    }
-                }
+                DrawCasters(ctx, batchesPerCascade[c], instanceVB, (UINT)instanceStride, mCutout, mVSShadow, inputLayout,
+                            mTwoSided && mShadowRSTwoSided ? mShadowRSTwoSided : mShadowRS);
             }
             else
             {

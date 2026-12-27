@@ -600,6 +600,12 @@ void CinematicD3D11::Render(RenderDeviceD3D11& device, const CinematicSettings& 
         ctx->PSSetShaderResources(4, 1, &mStarSRV);
         ctx->PSSetShaderResources(6, 3, mMaterialSRV);
         frame.drawMirrored();
+        if (frame.cutout)
+        {
+            frame.cutout->Bind(ctx, frame.cutout->Vertex(), frame.cutout->Mirrored());
+            ctx->RSSetState(frame.cutout->TwoSidedScissored());
+            frame.drawCutoutsMirrored();
+        }
         ctx->OMSetRenderTargets(0, nullptr, nullptr);
         UnbindPixelResources(ctx);
         // The water reads blurrier levels the further and rougher it is.
@@ -613,6 +619,12 @@ void CinematicD3D11::Render(RenderDeviceD3D11& device, const CinematicSettings& 
     ctx->OMSetRenderTargets(0, nullptr, mDepth.dsv);
     bindSurface(full, device.RS(), device.DSS(), nullptr);
     frame.drawScene();
+    if (frame.cutout)
+    {
+        frame.cutout->Bind(ctx, frame.cutout->Vertex(), frame.cutout->Depth());
+        ctx->RSSetState(frame.cutout->TwoSided());
+        frame.drawCutouts();
+    }
 
     if (ao)
     {
@@ -632,6 +644,13 @@ void CinematicD3D11::Render(RenderDeviceD3D11& device, const CinematicSettings& 
     ctx->PSSetShaderResources(4, 1, &mStarSRV);
     ctx->PSSetShaderResources(6, 3, mMaterialSRV);
     frame.drawScene();
+    if (frame.cutout)
+    {
+        frame.cutout->Bind(ctx, frame.cutout->Vertex(), frame.cutout->Lit());
+        ctx->RSSetState(frame.cutout->TwoSided());
+        frame.drawCutouts();
+        ctx->RSSetState(device.RS());
+    }
     // Grass is left out of the prepass: occlusion then comes from the ground under
     // it, which is steady, and blades still write depth for everything that follows.
     if (s.grass && s.grassField && !frame.debugView)

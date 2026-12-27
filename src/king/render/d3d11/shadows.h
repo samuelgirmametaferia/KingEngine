@@ -19,6 +19,8 @@ struct Light;
 namespace king::render::d3d11
 {
 
+class CutoutD3D11;
+
 class ShadowsD3D11
 {
 public:
@@ -46,6 +48,7 @@ public:
     {
         ID3D11Buffer* vb = nullptr;
         ID3D11Buffer* ib = nullptr;
+        ID3D11Buffer* cardVb = nullptr; // set for cutout meshes
         uint32_t indexCount = 0;
         uint32_t vertexCount = 0;
         uint32_t startInstance = 0;
@@ -55,6 +58,7 @@ public:
     static constexpr uint32_t kMaxCascades = 3;
 
     ShadowsD3D11() = default;
+
     ~ShadowsD3D11();
 
     ShadowsD3D11(const ShadowsD3D11&) = delete;
@@ -62,6 +66,7 @@ public:
 
     bool Initialize(RenderDeviceD3D11& device, ShaderCache& shaderCache, const std::wstring& shaderPath);
     void Shutdown();
+    void SetCutout(const CutoutD3D11* cutout) { mCutout = cutout; }
 
     void EnsureResources(RenderDeviceD3D11& device, uint32_t cascadeCount, uint32_t shadowMapSize);
 
@@ -103,6 +108,7 @@ public:
     ID3D11SamplerState* ShadowSamplerNonCmp() const { return mShadowSamplerNonCmp; }
 
 private:
+    const CutoutD3D11* mCutout = nullptr;
     void EnsureReadbackTexture(RenderDeviceD3D11& device);
     void EnsureDeferredContexts(RenderDeviceD3D11& device, uint32_t desired);
     void ReleaseDeferredContexts();

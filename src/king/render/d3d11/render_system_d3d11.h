@@ -1,5 +1,6 @@
 #pragma once
 
+#include "cutout_d3d11.h"
 #include "../../ecs/scene.h"
 #include "../../scene/frustum.h"
 #include "../../render/material.h"
@@ -409,7 +410,8 @@ private:
     ID3D11InputLayout* mInputLayout = nullptr;
 
     PostProcessD3D11 mPost;
-    std::unique_ptr<CinematicD3D11> mCinematic; // created on first use
+    std::unique_ptr<CinematicD3D11> mCinematic;
+    std::unique_ptr<CutoutD3D11> mCutout; // created on first use
 
     ID3D11Buffer* mCameraCB = nullptr;
     ID3D11Buffer* mLightCB = nullptr;

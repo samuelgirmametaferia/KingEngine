@@ -15,7 +15,7 @@ import sys
 
 import numpy as np
 
-WOOD, IRON, LEAF, BARK, GLASS, PLAIN, TRUNK = range(7)  # slots read by model.cpp
+WOOD, IRON, LEAF, BARK, GLASS, PLAIN, TRUNK, CARD = range(8)  # slots read by model.cpp
 TEX = 256
 
 
@@ -126,42 +126,27 @@ def thin(pos, nrm, tris, label, keep, rng):
 
 
 def write(path, levels):
-    """levels: lists of parts, either (slot, colour, positions, normals, triangles) or, for loose
-    leaves, (LEAF, colour, count, records) with the records given at the first level only."""
+    """levels: lists of parts (slot, colour, positions, normals, triangles), and for leaf
+    cards a sixth entry: texture u and v, light and hue of each vertex, all 0 to 1."""
     with open(path, "wb") as f:
         f.write(b"KMD1" + struct.pack("<I", len(levels)))
-        chunks = [1 if isinstance(part[2], int) else max(1, -(-len(part[4]) // 20000)) for part in levels[0]]  # 16 bit indices
+        chunks = [max(1, -(-len(part[4]) // 20000)) for part in levels[0]]  # 16 bit indices
         for parts in levels:
             split = []
             for part, count in zip(parts, chunks):
-                if isinstance(part[2], int):
-                    split.append(part)
-                    continue
-                slot, colour, pos, nrm, tris = part
+                slot, colour, pos, nrm, tris = part[:5]
                 for piece in np.array_split(tris, count):
                     used, t = np.unique(piece, return_inverse=True)
-                    split.append((slot, colour, pos[used], nrm[used], t.reshape(-1, 3)))
+                    split.append((slot, colour, pos[used], nrm[used], t.reshape(-1, 3), [a[used] for a in part[5:]]))
             f.write(struct.pack("<I", len(split)))
-            for part in split:
-                slot, colour = part[:2]
-                if isinstance(part[2], int):
-                    records = part[3]
-                    centre = records[0] if records else np.zeros((1, 3))
-                    lo, hi = centre.min(0), centre.max(0)
-                    size = np.maximum(hi - lo, 1e-5)
-                    f.write(struct.pack("<I3f2I6f", slot, *colour, part[2], 0, *lo, *size))
-                    if records:
-                        pos = np.round((centre - lo) / size * 65535).astype("<u2")
-                        axes = np.clip(np.round(np.concatenate([records[1], records[2]], 1) * 254), -127, 127)  # up to 0.5 m
-                        rest = np.concatenate([axes, np.clip(np.round(records[3] * 127), -127, 127)], 1).astype("i1")
-                        f.write(np.concatenate([pos.view(np.uint8).reshape(len(pos), 6), rest.view(np.uint8)], 1).tobytes())
-                    continue
-                pos, nrm, tris = part[2:]
+            for slot, colour, pos, nrm, tris, extra in split:
                 lo, hi = pos.min(0), pos.max(0)
                 size = np.maximum(hi - lo, 1e-5)
                 f.write(struct.pack("<I3f2I6f", slot, *colour, len(pos), tris.size, *lo, *size))
                 f.write(np.round((pos - lo) / size * 65535).astype("<u2").tobytes())
                 f.write(np.clip(np.round(nrm * 127), -127, 127).astype("i1").tobytes())
+                for values in extra:
+                    f.write(np.round(np.clip(values, 0, 1) * 65535).astype("<u2").tobytes())
                 f.write(tris.astype("<u2").tobytes())
 
 
@@ -265,17 +250,6 @@ def foliage(models, out, asset, nodes, name, budgets):
               "colours", [tuple(np.round(p[1], 3)) for p in levels[0]])
 
 
-def diamonds(centre, along, across, outward):
-    """Leaf records as stored: centre, the two half axes of the diamond and the shading normal."""
-    face = np.cross(across, along)
-    face /= np.maximum(np.linalg.norm(face, axis=1, keepdims=True), 1e-9)
-    face *= np.where((face * outward).sum(1) < 0, -1.0, 1.0)[:, None]
-    # Shade with the shape of the crown as much as with the leaf, for soft volume.
-    normal = outward * 0.75 + face * 0.45 + np.array([0, 0.2, 0])
-    normal /= np.linalg.norm(normal, axis=1, keepdims=True)
-    return centre, along, across, normal
-
-
 class Glb(Gltf):
     """The same, for a single binary file with its images inside."""
 
@@ -329,73 +303,90 @@ class Glb(Gltf):
         return np.frombuffer(raw, np.uint8).reshape(size, size, 4) / 255.0
 
 
+def islands_of(count, tris):
+    """A label per triangle, shared by the triangles that share vertices."""
+    parent = list(range(count))
+
+    def find(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    for t in tris:
+        root = find(t[0])
+        parent[find(t[1])] = root
+        parent[find(t[2])] = root
+    return np.unique([find(t[0]) for t in tris], return_inverse=True)[1]
+
+
+def cards(pos, uv, tris, keep, extra, grow, rng):
+    """The pack's leaf cards: every `keep`th one, `extra` of them repeated beside
+    themselves for a fuller crown, each grown about its own middle. Normals point out
+    of the crown, so that it shades as a soft volume rather than as flat cards."""
+    label = islands_of(len(pos), tris)
+    positions, uvs, indices, first = [], [], [], 0
+    low, high = np.percentile(pos, 2, 0), np.percentile(pos, 98, 0)
+    middle, radius = (low + high) / 2, (high - low) / 2
+    chosen = [i for i in range(label.max() + 1) if i % keep == 0]
+    again = list(rng.choice(chosen, int(len(chosen) * extra), replace=False)) if extra else []
+    for n, island in enumerate(chosen + again):
+        mine = tris[label == island]
+        used, local = np.unique(mine, return_inverse=True)
+        p = pos[used]
+        centre = p.mean(0)
+        p = (p - centre) * grow
+        if n >= len(chosen):
+            # A repeat is turned about the upright and set a little way off.
+            turn = rng.uniform(0.7, 2.4)
+            cs, sn = np.cos(turn), np.sin(turn)
+            p = p @ np.array([[cs, 0, -sn], [0, 1, 0], [sn, 0, cs]])
+            centre = centre + rng.normal(0, 0.55, 3) - (centre - middle) * rng.uniform(0.0, 0.18)
+        p = p + centre
+        positions.append(p)
+        # x: how much sky the card sees; y: its own lean toward yellow or grey.
+        depth = np.clip(np.linalg.norm((centre - middle) / radius), 0.0, 1.1)
+        light = (0.55 + 0.45 * depth) * rng.uniform(0.82, 1.18)
+        hue = rng.random()
+        uvs.append(np.concatenate([np.clip(uv[used], 0, 1), np.tile([light / 2, hue], (len(used), 1))], 1))
+        indices.append(local.reshape(-1, 3) + first)
+        first += len(used)
+    positions = np.concatenate(positions)
+    normal = (positions - middle) / radius ** 2
+    normal /= np.maximum(np.linalg.norm(normal, axis=1, keepdims=True), 1e-9)
+    normal += np.array([0, 0.35, 0])
+    normal /= np.linalg.norm(normal, axis=1, keepdims=True)
+    return positions, normal, np.concatenate(indices), np.concatenate(uvs)
+
+
 def oak(models, out):
     g = Glb(os.path.join(models, "oak_pack/oak_trees_pack_17var_lods_seasons_gameready.glb"))
     size = 1024
     image = g.rgba(2, size)  # summer leaf sprays
-    # Leaf texels: opaque and greener than the twigs drawn with them.
-    leafy = (image[..., 3] > 0.5) & (image[..., 1] > image[..., 0] * 1.08)
+    subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgba", "-s", f"{size}x{size}",
+                    "-i", "-", "-pred", "mixed", os.path.join(out, "oak_leaves.png")],
+                   input=np.round(image * 255).astype(np.uint8).tobytes(), check=True)
     scale = 0.8  # about sixteen metres, the height of the court's trees
+
+    def foot(p):
+        # The pack sets its trees and detail levels out side by side: centre each on its own foot.
+        at = p[p[:, 1] < p[:, 1].min() + 0.6].mean(0)
+        at[1] = 0
+        return at
+
+    # Per level: the pack's level it comes from, every how many cards, the share repeated, their size.
+    plan = ((0, 1, 0.75, 1.08), (1, 1, 0.3, 1.2), (2, 4, 0.0, 2.3))
     for variant, name in enumerate(("Big_oak_tree__001", "Big_oak_tree__002", "Big_oak_tree__003")):
-        rng = np.random.default_rng(31 + variant)
-        barks = [g.mesh(f"{name}_LOD{level}_Bark") for level in range(3)]
-        # The pack sets its trees and their detail levels out side by side: centre each on its own foot.
-        def foot(p):
-            at = p[p[:, 1] < p[:, 1].min() + 0.6].mean(0)
-            at[1] = 0
-            return at
-        origin = foot(barks[0][0])
-        pos, _, uv, tris = g.mesh(f"{name}_LOD0_Cluster")
-        pos = (pos - origin) * scale
-        corner = pos[tris]
-        cross = np.cross(corner[:, 1] - corner[:, 0], corner[:, 2] - corner[:, 0])
-        area = np.linalg.norm(cross, axis=1) / 2
-        # Scatter points over the cards and keep those that land on a leaf.
-        tries = 200000
-        pick = rng.choice(len(tris), tries, p=area / area.sum())
-        r1, r2 = np.sqrt(rng.random(tries)), rng.random(tries)
-        w = np.stack([1 - r1, r1 * (1 - r2), r1 * r2], 1)
-        texel = np.mod((uv[tris[pick]] * w[..., None]).sum(1), 1.0)
-        x, y = (texel[:, 0] * (size - 1)).astype(int), (texel[:, 1] * (size - 1)).astype(int)
-        on = np.flatnonzero(leafy[y, x])
-        covered = area.sum() * len(on) / tries
-        count = 26000
-        on = on[:count]
-        centre = (corner[pick[on]] * w[on][..., None]).sum(1)
-        colour = image[y[on], x[on], :3] ** 2.2
-        flat = cross[pick[on]] / np.maximum(np.linalg.norm(cross[pick[on]], axis=1, keepdims=True), 1e-9)
-        # Each leaf lies near its card, tipped so the crown has no visible planes.
-        flat += rng.normal(0, 0.55, flat.shape)
-        flat /= np.linalg.norm(flat, axis=1, keepdims=True)
-        along = np.cross(flat, rng.normal(0, 1, flat.shape))
-        along /= np.maximum(np.linalg.norm(along, axis=1, keepdims=True), 1e-9)
-        across = np.cross(flat, along)
-        half = np.sqrt(covered * 1.15 / count / 1.24)  # a diamond of half length h, half width 0.62 h, covers 1.24 h^2
-        half = min(half, 0.2) * rng.uniform(0.75, 1.25, (len(on), 1))
-        lo, hi = np.percentile(centre, 2, 0), np.percentile(centre, 98, 0)
-        middle, radius = (lo + hi) / 2, (hi - lo) / 2
-        outward = (centre - middle) / radius ** 2
-        outward /= np.maximum(np.linalg.norm(outward, axis=1, keepdims=True), 1e-9)
-        height = (centre[:, 1] - middle[1]) / radius[1]
-        reach = np.linalg.norm((centre - middle) / radius, axis=1)
-        pale = reach * 0.6 + height * 0.4 + rng.uniform(-0.35, 0.35, len(on)) > 0.6
-        records = diamonds(centre, along * half, across * half * 0.62, outward)
-        levels = []
-        for level, total in enumerate((count, 6000, 1400)):
-            parts = []
-            for bright in (False, True):
-                pool = np.flatnonzero(pale == bright)
-                tone = colour[pool].mean(0) * ((1.5, 1.4, 0.95) if bright else (1.05, 1.1, 1.0))
-                # Groups small enough that each mesh stays within 16 bit index counts.
-                for group in np.array_split(pool, 2):
-                    share = max(1, round(total * len(group) / len(on)))
-                    parts.append((LEAF, tuple(tone), share, [r[group] for r in records] if level == 0 else None))
-            p, n, _, t = barks[level]
-            parts.append((TRUNK, (0.11, 0.09, 0.07), (p - foot(p)) * scale, n, t))
-            levels.append(parts)
+        levels, counts = [], []
+        for level, (source, keep, extra, grow) in enumerate(plan):
+            bp, bn, _, bt = g.mesh(f"{name}_LOD{source}_Bark")
+            lp, _, uv, lt = g.mesh(f"{name}_LOD{source}_Cluster")
+            origin = foot(bp)
+            leaves = cards((lp - origin) * scale, uv, lt, keep, extra, grow, np.random.default_rng(31 + variant))
+            levels.append([(CARD, (1.0, 1.0, 1.0)) + leaves, (TRUNK, (0.11, 0.09, 0.07), (bp - origin) * scale, bn, bt)])
+            counts.append((len(leaves[2]), len(bt)))
         write(os.path.join(out, f"oak{variant}.kmesh"), levels)
-        print("oak", variant, "leaf half %.3f" % half.mean(), "covered %.0f m2" % covered, "height %.1f" % centre[:, 1].max(),
-              "bark tris", [len(b[3]) for b in barks])
+        print("oak", variant, "(leaf, bark) triangles per level", counts)
 
 
 if __name__ == "__main__":
