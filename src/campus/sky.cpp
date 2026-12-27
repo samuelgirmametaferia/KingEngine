@@ -106,8 +106,8 @@ void SkyBaker::Bake(float hours, SkyProbe& out) const
                 {
                     // The blue as the eye sees it, deepening upwards from a milky
                     // horizon; the photograph supplies the clouds, lit white.
-                    clear = lerp(float3(0.27f, 0.50f, 0.94f), float3(0.60f, 0.76f, 0.98f), std::exp(-up * 3.2f));
-                    clear = lerp(clear, float3(0.86f, 0.90f, 0.95f), std::exp(-up * 14.0f));
+                    clear = lerp(float3(0.42f, 0.74f, 1.42f), float3(0.88f, 1.11f, 1.44f), std::exp(-up * 3.2f));
+                    clear = lerp(clear, float3(1.22f, 1.30f, 1.38f), std::exp(-up * 14.0f));
                     clear = clear + float3(0.35f, 0.30f, 0.22f) * pow(mu, 12.0f);
                     const float3 lit = float3(0.80f, 0.83f, 0.88f) + float3(0.55f, 0.53f, 0.50f) * smoothstep(0.35f, 1.0f, cloudLight);
                     clear = lerp(clear, lit, cloud * 0.9f);

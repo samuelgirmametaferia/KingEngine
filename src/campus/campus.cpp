@@ -30,9 +30,9 @@ struct Look
     float rough;
 };
 
-const Look kStone{ M_STONE, { 0.50f, 0.44f, 0.345f }, 0.82f };
-const Look kTrim{ M_TRIM, { 0.54f, 0.48f, 0.385f }, 0.8f };
-const Look kDome{ M_TRIM, { 0.50f, 0.46f, 0.39f }, 0.8f };
+const Look kStone{ M_STONE, { 0.425f, 0.392f, 0.33f }, 0.82f };
+const Look kTrim{ M_TRIM, { 0.465f, 0.432f, 0.368f }, 0.8f };
+const Look kDome{ M_TRIM, { 0.445f, 0.415f, 0.355f }, 0.8f };
 const Look kGlass{ M_GLASS, { 0.03f, 0.04f, 0.05f }, 0.05f };
 const Look kFrame{ M_FRAME, { 0.05f, 0.06f, 0.055f }, 0.45f };
 const Look kGranite{ M_GRANITE, { 0.34f, 0.32f, 0.30f }, 0.7f };
@@ -1004,7 +1004,7 @@ void BuildingTen(Builder& b)
         WallWithHole(s, x - 2.25f, x + 2.25f, base + 4.9f, base + kColumn, x - 1.35f, x + 1.35f, base + 5.4f, base + 13.2f, wallZ, wallZ + 0.2f);
         b.Static(kGlass, x, wallZ).Quad({ x - 1.35f, base + 5.4f, wallZ + 0.17f }, { x + 1.35f, base + 5.4f, wallZ + 0.17f },
                                        { x + 1.35f, base + 13.2f, wallZ + 0.17f }, { x - 1.35f, base + 13.2f, wallZ + 0.17f }, { 0, 0, -1 });
-        WindowGrid(b.Static(kFrame, x, wallZ), x - 1.35f, x + 1.35f, base + 5.4f, base + 13.2f, wallZ + 0.14f, 3, 1.05f);
+        WindowGrid(b.Static(kFrame, x, wallZ), x - 1.35f, x + 1.35f, base + 5.4f, base + 13.2f, wallZ + 0.14f, 5, 0.66f);
         b.Static(kGlass, x, wallZ).Quad({ x - 1.25f, base, wallZ + 0.17f }, { x + 1.25f, base, wallZ + 0.17f },
                                        { x + 1.25f, base + 4.0f, wallZ + 0.17f }, { x - 1.25f, base + 4.0f, wallZ + 0.17f }, { 0, 0, -1 });
         MeshData& br = b.Static(kBronze, x, wallZ);

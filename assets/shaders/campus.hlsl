@@ -265,9 +265,11 @@ static float3 WaterNormal(float3 p, float3 n, float fw)
 {
     float river = p.y < -0.5f ? 1.0f : 0.0f;
     float3 q = p + float3(WaterTime() * 0.11f, 0.0f, WaterTime() * 0.07f);
-    float3 r = Bump(q, n, river > 0.5f ? 0.5f : 1.3f, river > 0.5f ? 0.30f : 0.020f, fw * 0.25f);
+    // A breath of wind ruffles the pool in patches and leaves the rest nearly still.
+    float breeze = 0.45f + 1.4f * smoothstep(0.48f, 0.72f, Noise3(float3(p.x * 0.22f + WaterTime() * 0.05f, 0.0f, p.z * 0.11f + WaterTime() * 0.09f)));
+    float3 r = Bump(q, n, river > 0.5f ? 0.5f : 1.3f, river > 0.5f ? 0.30f : 0.022f * breeze, fw * 0.25f);
     q = p - float3(WaterTime() * 0.05f, 0.0f, WaterTime() * 0.13f);
-    return Bump(q, r, river > 0.5f ? 1.9f : 4.2f, river > 0.5f ? 0.10f : 0.006f, fw * 0.25f);
+    return Bump(q, r, river > 0.5f ? 1.9f : 4.2f, river > 0.5f ? 0.10f : 0.007f * breeze, fw * 0.25f);
 }
 
 #ifdef CAMPUS_CPU
@@ -284,18 +286,45 @@ static float3 LawnColour(float3 p, float fw)
     float stripe = smoothstep(-0.25f, 0.25f, sin(p.x * 1.4960f)) - 0.5f;
     float tuft = NoiseAA(p, 3.1f, fw);
     float3 g = lerp(float3(0.040f, 0.072f, 0.022f), float3(0.088f, 0.122f, 0.036f), patch);
-    g = lerp(g, float3(0.150f, 0.135f, 0.062f), smoothstep(0.52f, 0.86f, mid) * 0.32f); // dry patches
+    g = lerp(g, float3(0.130f, 0.135f, 0.058f), smoothstep(0.52f, 0.86f, mid) * 0.22f); // dry patches
     g = lerp(g, float3(0.030f, 0.062f, 0.026f), smoothstep(0.55f, 0.80f, NoiseAA(p, 0.37f, fw)) * 0.6f); // clover
-    g = lerp(g, g * float3(1.30f, 1.12f, 0.70f), smoothstep(0.45f, 0.80f, NoiseAA(p, 0.23f, fw)) * 0.7f); // thinner, sun-tired turf
+    g = lerp(g, g * float3(1.16f, 1.08f, 0.78f), smoothstep(0.45f, 0.80f, NoiseAA(p, 0.23f, fw)) * 0.5f); // thinner, sun-tired turf
     g = g * (1.0f + stripe * 0.24f + (tuft - 0.5f) * 0.45f);
-    g = g * 1.4f; // keeps shaded turf readable against the pale stone
+    g = g * float3(1.18f, 1.28f, 1.28f); // keeps shaded turf readable against the pale stone
     return g;
+}
+
+// Darkening just below a projecting course, fading out over the next metre or so.
+static float UnderLedge(float y, float ledge) { return saturate(1.0f - (ledge - y) * 0.8f) * step(y, ledge); }
+
+// Old limestone is dirtiest where water runs off a ledge or lies on it. The heights
+// are those of the courses the facades are built with.
+static float3 Weather(int id, float3 p, float3 n, float3 albedo, float streak, float mid)
+{
+    float y = p.y;
+    float dome = step(length(float3(p.x, 0.0f, p.z - 100.0f)), 20.5f) * step(30.5f, y);
+    float under = max(max(UnderLedge(y, 4.6f), UnderLedge(y, 17.2f)), max(UnderLedge(y, 18.8f), UnderLedge(y, 26.0f)));
+    under = max(under, dome * max(UnderLedge(y, 37.5f), UnderLedge(y, 38.2f)));
+    float soot = under * (0.35f + 0.65f * smoothstep(0.35f, 0.75f, streak)) * (1.0f - abs(n.y));
+    albedo = albedo * (1.0f - soot * 0.34f);
+    // Soffits never get rained clean.
+    albedo = albedo * (1.0f - saturate(-n.y) * 0.22f);
+    if (id == M_TRIM)
+    {
+        // The crowns of the main cornices have gone dark and grey.
+        float crown = max(step(19.0f, y) * step(y, 19.62f), step(20.1f, y) * step(y, 21.05f)) * step(y, 30.0f);
+        albedo = lerp(albedo, float3(0.13f, 0.14f, 0.145f), crown * (0.35f + 0.4f * mid));
+        // Verdigris from the copper on the stepped rings of the dome.
+        float ring = dome * step(38.6f, y) * step(y, 46.7f) * smoothstep(0.35f, 0.9f, n.y + (mid - 0.5f) * 0.6f);
+        albedo = lerp(albedo, float3(0.16f, 0.27f, 0.23f), ring * 0.75f);
+    }
+    return albedo;
 }
 
 // tint: tuft shade, blade shade and how far up the blade this is.
 static float3 BladeColour(float3 g, float3 tint)
 {
-    float3 blade = lerp(g, g * float3(1.35f, 1.18f, 0.72f), tint.x * tint.x);
+    float3 blade = lerp(g, g * float3(1.20f, 1.12f, 0.80f), tint.x * tint.x);
     return blade * (0.55f + 0.85f * tint.z) * (0.85f + 0.3f * tint.y);
 }
 
@@ -339,6 +368,7 @@ static Surf MakeSurface(int id, float3 p, float3 n, float3 tint, float rough, fl
         float streak = NoiseAA(float3(uu * 1.1f + NoiseAA(p, 0.5f, fw) * 2.5f, v * 0.11f, ax * 9.0f), 1.0f, fw);
         float stain = smoothstep(0.66f, 0.95f, streak) * smoothstep(0.55f, 0.85f, NoiseAA(p, 0.07f, fw)) * (1.0f - ay);
         s.albedo = lerp(s.albedo, s.albedo * float3(0.74f, 0.73f, 0.70f), stain);
+        s.albedo = Weather(id, p, n, s.albedo, streak, mid);
         float soil = saturate(1.0f - (p.y - 0.1f) * 0.8f) * (0.4f + 0.6f * mid);
         s.albedo = s.albedo * (1.0f - soil * 0.35f);
         joint *= 1.0f - PbrAmount();
@@ -353,11 +383,15 @@ static Surf MakeSurface(int id, float3 p, float3 n, float3 tint, float rough, fl
     }
     else if (id == M_GLASS)
     {
-        float3 cell = float3(floor(p.x / 4.2f + 0.5f), floor((p.y - 0.4f) / 4.1f), floor(p.z / 4.2f + 0.5f));
+        // Rooms follow the bays, which are wider behind the portico.
+        float bay = p.z > 66.0f && abs(p.x) < 22.5f ? 4.5f : 4.2f;
+        float3 cell = float3(floor(p.x / bay + 0.5f), floor((p.y - 0.4f) / 4.1f), floor(p.z / 4.2f + 0.5f));
         float h = Hash13(cell + float3(11.0f, 5.0f, 2.0f));
         float lit = step(0.36f, h) * LampsOn(sunDir);
         float fy = frac((p.y - 0.4f) / 4.1f);
-        float blind = step(0.86f - 0.5f * Hash13(cell + float3(3.0f, 1.0f, 9.0f)), fy);
+        // Blinds are drawn to a different height in each window.
+        float3 sash = float3(floor(u / (bay / 3.0f)), cell.y, cell.z);
+        float blind = step(0.92f - 0.6f * Hash13(cell + float3(3.0f, 1.0f, 9.0f)) - 0.18f * Hash13(sash), fy);
         float furn = smoothstep(0.34f, 0.30f, fy) * step(0.45f, NoiseAA(float3(u * 1.4f, p.y * 1.4f, 3.0f), 1.0f, fw));
         float3 warm = lerp(float3(1.0f, 0.55f, 0.22f), float3(1.0f, 0.86f, 0.62f), Hash13(cell));
         float level = 0.35f + 0.65f * Hash13(cell + float3(7.0f, 7.0f, 7.0f));
@@ -367,9 +401,16 @@ static Surf MakeSurface(int id, float3 p, float3 n, float3 tint, float rough, fl
         // By day the rooms only show faintly: ceilings catch some light, blinds more.
         float3 dim = float3(0.55f, 0.55f, 0.52f) * (level * fy * fy * (1.0f - 0.6f * furn) + 0.7f * blind * step(0.5f, h));
         s.emissive = inside * (lit * 2.3f) + dim * (0.07f * (1.0f - LampsOn(sunDir)));
-        s.albedo = float3(0.012f, 0.018f, 0.024f) + float3(0.10f, 0.095f, 0.085f) * (blind * step(0.5f, h));
+        float slat = 1.0f - 0.3f * LineAA(GridDist(p.y, 0.16f), 0.03f, fw);
+        float drawn = blind * step(0.42f, h);
+        float shade = Hash13(sash + float3(2.0f, 8.0f, 4.0f));
+        s.albedo = float3(0.012f, 0.018f, 0.024f) + float3(0.20f, 0.19f, 0.165f) * (drawn * slat * (0.5f + 0.8f * shade));
+        // Desks, lamps and shelving seen dimly through the lower panes.
+        s.albedo = s.albedo + float3(0.035f, 0.028f, 0.020f) * (furn * (1.0f - drawn) * shade);
         // Slightly uneven panes catch the sky differently.
         float3 jitter = float3(Hash13(cell + float3(1.0f, 0.0f, 0.0f)), Hash13(cell + float3(0.0f, floor(p.y * 1.2f), 0.0f)), Hash13(cell + float3(0.0f, 0.0f, floor(u * 0.9f)))) - float3(0.5f, 0.5f, 0.5f);
+        float3 pane = float3(floor(u / 0.62f), floor(p.y / 0.95f), ax * 5.0f);
+        jitter = jitter + (float3(Hash13(pane), Hash13(pane + float3(9.0f, 0.0f, 0.0f)), Hash13(pane + float3(0.0f, 0.0f, 9.0f))) - float3(0.5f, 0.5f, 0.5f)) * (0.6f * saturate(1.5f - fw * 3.0f));
         s.normal = normalize(n + jitter * 0.045f);
         s.rough = 0.05f;
     }
@@ -558,12 +599,17 @@ static float3 NightLights(float3 p, float3 n, float3 sunDir)
             sum = sum + float3(1.0f, 0.72f, 0.42f) * (ndl * 2.6f * spread / (1.0f + d2 * 0.012f));
         }
     }
+    // A cooler wash along the entablature, so the lettering reads after dark.
+    if (p.y > 16.5f && p.y < 21.2f && p.z < 66.0f && abs(p.x) < 23.0f)
+        sum = sum + float3(0.82f, 0.87f, 0.95f) * (saturate(-n.z * 0.8f + 0.2f - n.y * 0.3f) * 0.65f * (1.0f - smoothstep(18.0f, 23.0f, abs(p.x))));
     // Attic and dome floods.
     if (p.y > 21.0f && p.z > 60.0f && abs(p.x) < 56.0f)
     {
         float facing = saturate(-n.z * 0.65f + abs(n.x) * 0.25f + 0.22f);
         float spread = (1.0f - smoothstep(20.0f, 55.0f, abs(p.x))) * smoothstep(21.0f, 25.0f, p.y);
-        sum = sum + float3(0.95f, 0.78f, 0.55f) * (facing * spread * 0.7f * (1.0f - smoothstep(30.0f, 52.0f, p.y) * 0.4f));
+        float high = smoothstep(29.0f, 32.0f, p.y);
+        float3 flood = lerp(float3(0.95f, 0.78f, 0.55f) * 0.7f, float3(0.80f, 0.88f, 1.0f) * 1.2f, high);
+        sum = sum + flood * (facing * spread * (1.0f - smoothstep(38.0f, 56.0f, p.y) * 0.45f));
     }
     return sum * on;
 }
@@ -669,8 +715,15 @@ static float3 ShadeSurface(int id, float3 p, float3 n, float3 tint, float rough,
             float3 ground = AmbientLight(float3(0.0f, 0.2f, -1.0f), sunDir) * 0.3f;
             // Panes are never quite plumb, which tips them towards more or less sky.
             float3 up = normalize(float3(r.x, r.y + 0.22f, r.z));
-            if (hasRefl <= 0.0f) env = lerp(ground, Reflection(up, sunDir, s.rough), smoothstep(treeline - 0.05f, treeline + 0.05f, r.y));
-            Fe = float3(0.17f, 0.18f, 0.20f) + float3(0.80f, 0.80f, 0.80f) * fv;
+            if (hasRefl <= 0.0f)
+            {
+                // The sky behind the viewer is rarely one flat blue: broad bright
+                // shapes of cloud slide across neighbouring panes.
+                float cloud = smoothstep(0.45f, 0.75f, Noise3(float3(r.x * 3.2f + p.x * 0.09f, r.y * 5.0f + p.y * 0.12f, r.z * 3.2f)));
+                float3 above = Reflection(up, sunDir, s.rough) * (1.0f + 1.1f * cloud);
+                env = lerp(ground, above, smoothstep(treeline - 0.05f, treeline + 0.05f, r.y));
+            }
+            Fe = float3(0.27f, 0.29f, 0.32f) + float3(0.70f, 0.70f, 0.70f) * fv;
         }
         if (id == M_WATER) Fe = float3(0.10f, 0.11f, 0.12f) + float3(0.85f, 0.85f, 0.85f) * pow(1.0f - ndv, 3.0f);
         float strength = id == M_GLASS || id == M_WATER ? 1.0f : gloss;
@@ -1194,6 +1247,15 @@ static void PbrApply(int id, float3 p, float3 n, float fw, inout Surf s)
     float3 ratio = c / max(mean, float3(0.02f, 0.02f, 0.02f));
     // Keep the designed brightness; take hue and variation from the photograph.
     float level = dot(s.albedo, float3(0.3f, 0.6f, 0.1f)) / max(dot(mean, float3(0.3f, 0.6f, 0.1f)), 0.02f);
+    if (id == M_STONE || id == M_TRIM)
+    {
+        // The scan is a tanner stone than this one and its joints are faint at a
+        // distance: keep its blocks, take out most of its hue and deepen the joints.
+        float l = dot(c, float3(0.3f, 0.6f, 0.1f));
+        float deep = min(l / max(dot(mean, float3(0.3f, 0.6f, 0.1f)), 0.02f), 1.15f);
+        c = lerp(float3(l, l, l), c, 0.45f) * (deep * sqrt(deep));
+        ratio = ratio * deep;
+    }
     s.albedo = lerp(s.albedo * lerp(float3(1.0f, 1.0f, 1.0f), float3(1.0f, 1.0f, 1.0f) * dot(ratio, float3(0.3f, 0.6f, 0.1f)), 0.75f), c * level, colour);
 
     // Surface gradients from each projection; the maps use the OpenGL green-up convention.
