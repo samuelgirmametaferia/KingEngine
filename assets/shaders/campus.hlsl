@@ -119,8 +119,10 @@ static float3 KeyDir(float3 sunDir)
 
 static float3 KeyColor(float3 sunDir)
 {
-    if (sunDir.y > -0.04f) return SunTransmittance(sunDir.y) * (3.7f * smoothstep(-0.04f, 0.09f, sunDir.y));
-    return float3(0.10f, 0.15f, 0.27f) * smoothstep(0.04f, 0.2f, -sunDir.y);
+    // A low sun is pushed further toward amber than physics alone: golden hour should look it.
+    float3 warm = lerp(float3(1.08f, 0.86f, 0.62f), float3(1.0f, 0.99f, 0.96f), smoothstep(0.18f, 0.52f, sunDir.y));
+    if (sunDir.y > -0.04f) return SunTransmittance(sunDir.y) * warm * (3.9f * smoothstep(-0.04f, 0.09f, sunDir.y));
+    return float3(0.17f, 0.25f, 0.45f) * smoothstep(0.04f, 0.2f, -sunDir.y);
 }
 
 // Smooth sky radiance without sun disc, clouds or stars.
@@ -232,6 +234,12 @@ static float ContactAO(float3 p, float3 n)
     return ao;
 }
 
+#ifdef CAMPUS_CPU
+static float WaterTime() { return 0.0f; }
+#else
+static float WaterTime(); // defined with the frame constants
+#endif
+
 // ---- materials ---------------------------------------------------------------
 struct Surf
 {
@@ -254,6 +262,15 @@ static float3 Bump(float3 p, float3 n, float freq, float amp, float fw)
     float3 g = float3(Noise3(q + float3(e, 0.0f, 0.0f)) - c, Noise3(q + float3(0.0f, e, 0.0f)) - c, Noise3(q + float3(0.0f, 0.0f, e)) - c);
     g = g - n * dot(g, n);
     return normalize(n - g * (amp * keep));
+}
+
+static float3 WaterNormal(float3 p, float3 n, float fw)
+{
+    float river = p.y < -0.5f ? 1.0f : 0.0f;
+    float3 q = p + float3(WaterTime() * 0.11f, 0.0f, WaterTime() * 0.07f);
+    float3 r = Bump(q, n, river > 0.5f ? 0.5f : 1.3f, river > 0.5f ? 0.30f : 0.020f, fw * 0.25f);
+    q = p - float3(WaterTime() * 0.05f, 0.0f, WaterTime() * 0.13f);
+    return Bump(q, r, river > 0.5f ? 1.9f : 4.2f, river > 0.5f ? 0.10f : 0.006f, fw * 0.25f);
 }
 
 static Surf MakeSurface(int id, float3 p, float3 n, float3 tint, float rough, float fw, float3 sunDir)
@@ -310,16 +327,16 @@ static Surf MakeSurface(int id, float3 p, float3 n, float3 tint, float rough, fl
     {
         float3 cell = float3(floor(p.x / 4.2f + 0.5f), floor((p.y - 0.4f) / 4.1f), floor(p.z / 4.2f + 0.5f));
         float h = Hash13(cell + float3(11.0f, 5.0f, 2.0f));
-        float lit = step(0.42f, h) * LampsOn(sunDir);
+        float lit = step(0.36f, h) * LampsOn(sunDir);
         float fy = frac((p.y - 0.4f) / 4.1f);
         float blind = step(0.86f - 0.5f * Hash13(cell + float3(3.0f, 1.0f, 9.0f)), fy);
         float furn = smoothstep(0.34f, 0.30f, fy) * step(0.45f, NoiseAA(float3(u * 1.4f, p.y * 1.4f, 3.0f), 1.0f, fw));
-        float3 warm = lerp(float3(1.0f, 0.62f, 0.30f), float3(0.90f, 0.86f, 0.72f), Hash13(cell));
+        float3 warm = lerp(float3(1.0f, 0.55f, 0.22f), float3(1.0f, 0.86f, 0.62f), Hash13(cell));
         float level = 0.35f + 0.65f * Hash13(cell + float3(7.0f, 7.0f, 7.0f));
         float3 inside = warm * (level * (0.55f + 0.65f * fy));
         inside = lerp(inside, inside * float3(0.75f, 0.55f, 0.40f), blind);
         inside = inside * (1.0f - 0.65f * furn);
-        s.emissive = inside * (lit * 1.25f);
+        s.emissive = inside * (lit * 2.3f);
         s.albedo = float3(0.012f, 0.018f, 0.024f) + float3(0.10f, 0.095f, 0.085f) * (blind * step(0.5f, h));
         // Slightly uneven panes catch the sky differently.
         float3 jitter = float3(Hash13(cell + float3(1.0f, 0.0f, 0.0f)), Hash13(cell + float3(0.0f, floor(p.y * 1.2f), 0.0f)), Hash13(cell + float3(0.0f, 0.0f, floor(u * 0.9f)))) - float3(0.5f, 0.5f, 0.5f);
@@ -338,9 +355,11 @@ static Surf MakeSurface(int id, float3 p, float3 n, float3 tint, float rough, fl
         float mid = NoiseAA(p, 0.9f, fw);
         float fine = NoiseAA(p, 14.0f, fw);
         float stripe = smoothstep(-0.25f, 0.25f, sin(p.x * 1.4960f)) - 0.5f;
-        float3 g = lerp(float3(0.045f, 0.105f, 0.018f), float3(0.105f, 0.175f, 0.030f), patch);
-        g = lerp(g, float3(0.165f, 0.165f, 0.050f), smoothstep(0.60f, 0.85f, mid) * 0.45f);
-        g = g * (1.0f + stripe * 0.20f);
+        float tuft = NoiseAA(p, 3.1f, fw);
+        float3 g = lerp(float3(0.040f, 0.072f, 0.022f), float3(0.088f, 0.122f, 0.036f), patch);
+        g = lerp(g, float3(0.150f, 0.135f, 0.062f), smoothstep(0.52f, 0.86f, mid) * 0.55f); // dry patches
+        g = lerp(g, float3(0.030f, 0.062f, 0.026f), smoothstep(0.55f, 0.80f, NoiseAA(p, 0.37f, fw)) * 0.6f); // clover
+        g = g * (1.0f + stripe * 0.16f + (tuft - 0.5f) * 0.45f);
         if (id == M_BLADE)
         {
             float t = saturate(p.y / 0.13f);
@@ -390,10 +409,11 @@ static Surf MakeSurface(int id, float3 p, float3 n, float3 tint, float rough, fl
     {
         float h = NoiseAA(p, 0.55f, fw);
         float h2 = NoiseAA(p, 6.0f, fw);
-        float3 g = lerp(float3(0.040f, 0.100f, 0.016f), float3(0.125f, 0.200f, 0.028f), h);
-        g = lerp(g, float3(0.22f, 0.20f, 0.035f), smoothstep(0.66f, 0.82f, NoiseAA(p, 0.21f, fw)) * 0.5f);
-        s.albedo = g * (0.65f + 0.7f * h2) * (tint * 2.0f);
-        s.trans = 0.75f;
+        float3 g = lerp(float3(0.030f, 0.064f, 0.020f), float3(0.092f, 0.132f, 0.032f), h);
+        g = lerp(g, float3(0.145f, 0.125f, 0.040f), smoothstep(0.62f, 0.84f, NoiseAA(p, 0.21f, fw)) * 0.55f);
+        g = lerp(g, float3(0.028f, 0.070f, 0.045f), smoothstep(0.55f, 0.80f, NoiseAA(p, 0.13f, fw)) * 0.6f);
+        s.albedo = g * (0.55f + 0.9f * h2) * (tint * 2.0f);
+        s.trans = 0.6f;
         s.rough = 0.62f;
         if (id == M_HEDGE)
         {
@@ -405,10 +425,7 @@ static Surf MakeSurface(int id, float3 p, float3 n, float3 tint, float rough, fl
     }
     else if (id == M_WATER)
     {
-        float3 q = float3(p.x * 1.0f, p.y, p.z * 1.0f);
-        float river = p.y < -0.5f ? 1.0f : 0.0f;
-        float3 r = Bump(q, n, river > 0.5f ? 0.5f : 1.4f, river > 0.5f ? 0.30f : 0.028f, fw * 0.25f);
-        s.normal = Bump(q, r, river > 0.5f ? 1.9f : 4.5f, river > 0.5f ? 0.10f : 0.008f, fw * 0.25f);
+        s.normal = WaterNormal(p, n, fw);
         s.albedo = float3(0.010f, 0.020f, 0.022f);
         s.rough = 0.03f;
     }
@@ -470,7 +487,7 @@ static Surf MakeSurface(int id, float3 p, float3 n, float3 tint, float rough, fl
     }
     else if (id == M_LETTER)
     {
-        s.albedo = float3(0.085f, 0.070f, 0.050f);
+        s.albedo = float3(0.050f, 0.040f, 0.028f);
         s.rough = 0.6f;
     }
     return s;
@@ -539,19 +556,36 @@ static float3 ApplyHaze(float3 c, float3 p, float3 cam, float3 sunDir)
     return lerp(c, h, f);
 }
 
+#ifdef CAMPUS_CPU
+static float3 AmbientLight(float3 n, float3 sunDir) { return SkyAmbient(n, sunDir); }
+static float3 Reflection(float3 r, float3 sunDir, float rough) { return EnvReflect(r, sunDir, rough); }
+static float3 GroundBounce(float3 p, float3 n) { return float3(0.0f, 0.0f, 0.0f); }
+static float3 SkyColor(float3 d, float3 sunDir) { return SkyFull(d, sunDir); }
+static float3 Haze(float3 c, float3 p, float3 cam, float3 sunDir) { return ApplyHaze(c, p, cam, sunDir); }
+static float PixelAO() { return 1.0f; }
+#else
+static float3 AmbientLight(float3 n, float3 sunDir);
+static float3 Reflection(float3 r, float3 sunDir, float rough);
+static float3 GroundBounce(float3 p, float3 n);
+static float3 SkyColor(float3 d, float3 sunDir);
+static float3 Haze(float3 c, float3 p, float3 cam, float3 sunDir);
+static float PixelAO();
+#endif
+
 // shadow: visibility of the key light. refl: reflection radiance, used if hasRefl > 0.
 static float3 ShadeSurface(int id, float3 p, float3 n, float3 tint, float rough, float3 cam, float3 sunDir, float shadow, float3 refl, float hasRefl, float3 detail)
 {
     float3 toCam = cam - p;
     float dist = length(toCam);
     float3 V = toCam * (1.0f / max(dist, 0.0001f));
-    if (id == M_SKY) return SkyFull(float3(-V.x, -V.y, -V.z), sunDir);
+    if (id == M_SKY) return SkyColor(float3(-V.x, -V.y, -V.z), sunDir);
 
     float fw = dist * PIXEL_ANGLE / max(abs(dot(n, V)), 0.3f);
     Surf s = MakeSurface(id, p, n, tint, rough, fw, sunDir);
     s.albedo = s.albedo * detail; // scanned texture variation, (1,1,1) when absent
     float3 N = s.normal;
     float ao = s.ao * ContactAO(p, n);
+    float screenAo = PixelAO(); // occlusion of ambient light only
     float3 L = KeyDir(sunDir);
     float3 key = KeyColor(sunDir);
     float ndl = saturate(dot(N, L));
@@ -559,8 +593,8 @@ static float3 ShadeSurface(int id, float3 p, float3 n, float3 tint, float rough,
     float3 diff = s.albedo * (1.0f - s.metal);
     float3 F0 = lerp(float3(0.04f, 0.04f, 0.04f), s.albedo, s.metal);
 
-    float3 amb = SkyAmbient(N, sunDir);
-    float3 color = diff * amb * ao;
+    float3 amb = AmbientLight(N, sunDir);
+    float3 color = diff * (amb + GroundBounce(p, N)) * (ao * screenAo);
 
     float3 H = normalize(L + V);
     float ndh = saturate(dot(N, H));
@@ -579,7 +613,7 @@ static float3 ShadeSurface(int id, float3 p, float3 n, float3 tint, float rough,
     {
         float back = pow(saturate(-dot(V, L) * 0.5f + 0.5f), 4.0f);
         float wrap = saturate(-dot(N, L) * 0.6f + 0.4f);
-        color = color + s.albedo * float3(1.5f, 1.6f, 0.6f) * key * (s.trans * (0.55f * back + 0.22f * wrap) * (0.35f + 0.65f * shadow));
+        color = color + s.albedo * float3(1.25f, 1.25f, 0.6f) * key * (s.trans * (0.55f * back + 0.22f * wrap) * (0.35f + 0.65f * shadow));
     }
 
     float gloss = 1.0f - s.rough;
@@ -588,22 +622,22 @@ static float3 ShadeSurface(int id, float3 p, float3 n, float3 tint, float rough,
     if (s.rough < 0.55f || s.metal > 0.5f)
     {
         float3 r = N * (2.0f * dot(N, V)) - V;
-        float3 env = hasRefl > 0.0f ? refl : EnvReflect(r, sunDir, s.rough);
+        float3 env = hasRefl > 0.0f ? refl : Reflection(r, sunDir, s.rough);
         if (id == M_GLASS)
         {
             // Glazing reflects the sky above and the court (trees, stone, lawn) below.
             float treeline = 0.16f + 0.14f * Noise3(float3(r.x * 9.0f + p.x * 0.11f, 1.0f, r.z * 9.0f + p.z * 0.11f));
-            float3 ground = SkyAmbient(float3(0.0f, -1.0f, 0.0f), sunDir) * 0.45f;
-            env = lerp(ground, env, smoothstep(treeline - 0.05f, treeline + 0.05f, r.y));
+            float3 ground = AmbientLight(float3(0.0f, 0.2f, -1.0f), sunDir) * 0.22f;
+            if (hasRefl <= 0.0f) env = lerp(ground, env, smoothstep(treeline - 0.05f, treeline + 0.05f, r.y));
             Fe = float3(0.11f, 0.12f, 0.13f) + float3(0.85f, 0.85f, 0.85f) * fv;
         }
-        if (id == M_WATER) Fe = float3(0.045f, 0.05f, 0.055f) + float3(0.9f, 0.9f, 0.9f) * pow(1.0f - ndv, 4.0f);
+        if (id == M_WATER) Fe = float3(0.10f, 0.11f, 0.12f) + float3(0.85f, 0.85f, 0.85f) * pow(1.0f - ndv, 3.0f);
         float strength = id == M_GLASS || id == M_WATER ? 1.0f : gloss;
-        color = color * (float3(1.0f, 1.0f, 1.0f) - Fe * strength) + env * Fe * (strength * ao);
+        color = color * (float3(1.0f, 1.0f, 1.0f) - Fe * strength) + env * Fe * (strength * (id == M_WATER ? 1.0f : ao * screenAo));
     }
 
-    color = color + diff * NightLights(p, N, sunDir) * ao + s.emissive;
-    return ApplyHaze(color, p, cam, sunDir);
+    color = color + diff * NightLights(p, N, sunDir) * (ao * lerp(1.0f, screenAo, 0.5f)) + s.emissive;
+    return Haze(color, p, cam, sunDir);
 }
 
 #endif // CAMPUS_SHARED_ONCE
@@ -686,8 +720,136 @@ cbuffer ShadowCB : register(b2)
 
 Texture2DArray<float> gShadowMap : register(t0);
 Texture2D<float4> gDetailMap : register(t5); // optional scanned albedo (PbrMaterial::textures.albedo)
-SamplerState gDetailSampler : register(s3);
 SamplerComparisonState gShadowSamplerLinear : register(s1);
+
+// Shared with campus_post.hlsl and CinematicD3D11::FrameData.
+cbuffer FrameCB : register(b5)
+{
+    row_major float4x4 gInvViewProj;
+    row_major float4x4 gCurViewProj;
+    row_major float4x4 gPrevViewProj;
+    row_major float4x4 gFrameViewProj;
+    float4 gEye;      // xyz camera, w seconds
+    float4 gScreen;   // width, height, 1/width, 1/height
+    float4 gSun;      // xyz true sun direction, w star and moon brightness
+    float4 gKey;      // xyz key light direction, w reflection plane height
+    float4 gKeyRgb;   // rgb key light, w fog density
+    float4 gToggles;  // x image based light, y ground bounce, z ambient occlusion, w planar reflection
+    float4 gToggles2; // x detail textures, y quality, z exposure, w bloom strength
+    float4 gPost;     // x auto exposure, y temporal AA, z history valid, w lamp count
+    float4 gSH[9];
+    float4 gLampPos[24];
+    float4 gLampRgb[24];
+};
+
+Texture2D<float4> gReflectionMap : register(t10); // half resolution mirrored view
+Texture2D<float4> gAoMap : register(t11);         // r occlusion, g distance
+Texture2D<float4> gSkyMap : register(t12);        // lat-long radiance, rough levels in the mips
+SamplerState gWrapSampler : register(s6);         // anisotropic, repeating
+SamplerState gClampSampler : register(s7);
+
+static float gPixelOcclusion = 1.0f;
+static float PixelAO() { return gPixelOcclusion; }
+static float WaterTime() { return gEye.w; }
+
+static float2 SkyUV(float3 d)
+{
+    return float2(atan2(d.x, -d.z) * 0.15915494f + 0.5f, acos(clamp(d.y, -1.0f, 1.0f)) * 0.31830989f);
+}
+
+static float3 SkyProbe(float3 d, float level) { return gSkyMap.SampleLevel(gWrapSampler, SkyUV(d), level).rgb; }
+
+static float3 SkyColor(float3 d, float3 sunDir)
+{
+    float3 sky = SkyProbe(normalize(float3(d.x, max(d.y, 0.004f), d.z)), 0.0f);
+    // Sun, moon and stars are too small for the baked map.
+    float mu = dot(d, sunDir);
+    sky += SunTransmittance(sunDir.y) * (smoothstep(0.99990f, 0.99996f, mu) * 30.0f * smoothstep(-0.02f, 0.02f, sunDir.y));
+    if (gSun.w > 0.0f && d.y > 0.0f)
+    {
+        float3 c = floor(d * 330.0f);
+        float h = Hash13(c);
+        if (h > 0.9972f)
+        {
+            float3 f = d * 330.0f - c - float3(0.5f, 0.5f, 0.5f);
+            sky += float3(0.85f, 0.9f, 1.0f) * (saturate(1.0f - length(f) * 1.7f) * gSun.w * (h - 0.9972f) * 520.0f * saturate(d.y * 5.0f));
+        }
+        float mm = dot(d, MoonDir());
+        if (mm > 0.99990f)
+        {
+            float crater = 0.65f + 0.5f * Fbm4(d * 320.0f);
+            sky += float3(1.5f, 1.55f, 1.65f) * (smoothstep(0.99990f, 0.99993f, mm) * crater * gSun.w);
+        }
+        sky += float3(0.10f, 0.12f, 0.18f) * (pow(saturate(mm), 600.0f) * gSun.w);
+    }
+    return sky;
+}
+
+static float3 AmbientLight(float3 n, float3 sunDir)
+{
+    if (gToggles.x < 0.5f) return SkyAmbient(n, sunDir);
+    // Sky irradiance as spherical harmonics (already divided by pi).
+    float3 c = gSH[0].rgb * 0.282095f + gSH[1].rgb * (0.488603f * n.y) + gSH[2].rgb * (0.488603f * n.z) + gSH[3].rgb * (0.488603f * n.x)
+             + gSH[4].rgb * (1.092548f * n.x * n.y) + gSH[5].rgb * (1.092548f * n.y * n.z) + gSH[6].rgb * (0.315392f * (3.0f * n.z * n.z - 1.0f))
+             + gSH[7].rgb * (1.092548f * n.x * n.z) + gSH[8].rgb * (0.546274f * (n.x * n.x - n.y * n.y));
+    return max(c, float3(0.0f, 0.0f, 0.0f)) + float3(0.010f, 0.013f, 0.022f) * NightFactor(sunDir);
+}
+
+static float3 Reflection(float3 r, float3 sunDir, float rough)
+{
+    if (gToggles.x < 0.5f) return EnvReflect(r, sunDir, rough);
+    float3 d = normalize(float3(r.x, max(r.y, 0.02f), r.z));
+    float3 sky = SkyProbe(d, rough * 5.0f);
+    float3 ground = AmbientLight(float3(0.0f, 1.0f, 0.0f), sunDir) * 0.22f;
+    return lerp(ground, sky, smoothstep(-0.15f, 0.05f, r.y));
+}
+
+static float ShadowTap(float3 p, int c, float bias)
+{
+    float4 lp = mul(float4(p, 1.0f), gLightViewProj[c]);
+    float3 ndc = lp.xyz / max(lp.w, 0.000001f);
+    float2 uv = ndc.xy * float2(0.5f, -0.5f) + float2(0.5f, 0.5f);
+    if (uv.x < 0.0f || uv.x > 1.0f || uv.y < 0.0f || uv.y > 1.0f || ndc.z < 0.0f || ndc.z > 1.0f) return -1.0f;
+    return gShadowMap.SampleCmpLevelZero(gShadowSamplerLinear, float3(uv, (float)c), ndc.z - bias);
+}
+
+// Single tap from the finest cascade that covers the point.
+static float ShadowCoarse(float3 p)
+{
+    if (gShadowStrength <= 0.0f) return 1.0f;
+    for (int c = 0; c < (int)gCascadeCount; ++c)
+    {
+        float v = ShadowTap(p, c, gShadowBias * 2.0f);
+        if (v >= 0.0f) return v;
+    }
+    return 1.0f;
+}
+
+// One bounce off the court, an approximation: the ground below is assumed flat and
+// coloured by the layout (lawn or paving), lit by the key light where the shadow map
+// says it is and by the sky.
+static float3 GroundBounce(float3 p, float3 n)
+{
+    if (gToggles.y < 0.5f) return float3(0.0f, 0.0f, 0.0f);
+    float down = 0.5f - 0.5f * n.y;
+    if (down <= 0.01f) return float3(0.0f, 0.0f, 0.0f);
+    float ax = abs(p.x);
+    float paved = max(smoothstep(11.0f, 13.0f, ax) * (1.0f - smoothstep(19.0f, 21.0f, ax)), smoothstep(43.0f, 47.0f, p.z));
+    float3 albedo = lerp(float3(0.085f, 0.130f, 0.040f), float3(0.34f, 0.28f, 0.21f), paved);
+    float3 q = float3(p.x + n.x * 3.0f, 0.15f, p.z + n.z * 3.0f);
+    float3 up = gSH[0].rgb * 0.282095f + gSH[1].rgb * 0.488603f;
+    float3 irradiance = gKeyRgb.rgb * (saturate(gKey.y) * ShadowCoarse(q)) + max(up, float3(0.0f, 0.0f, 0.0f));
+    return albedo * irradiance * (down * 1.7f * exp(-max(p.y, 0.0f) * 0.05f));
+}
+
+static float3 Haze(float3 c, float3 p, float3 cam, float3 sunDir)
+{
+    float3 d = p - cam;
+    float dist = length(d);
+    float f = 1.0f - exp(-max(dist - 60.0f, 0.0f) * 0.00085f);
+    float3 h = SkyProbe(normalize(float3(d.x, abs(d.y) * 0.3f + 0.03f * dist, d.z)), 3.0f);
+    return lerp(c, h, f);
+}
 
 struct VSIn
 {
@@ -792,17 +954,37 @@ static float3 SunDirection()
 
 // Triplanar sample of a scanned texture divided by its own average, so it adds
 // variation without changing the material's overall colour.
-static float3 DetailTexture(float3 p, float3 n, float metresPerRepeat)
+static float3 DetailTexture(float3 p, float3 n, float metresPerRepeat, float strength)
 {
     float3 w = n * n;
     w = w * (w * (1.0f / max(dot(w, float3(1.0f, 1.0f, 1.0f)), 0.001f)));
     w = w * (1.0f / max(w.x + w.y + w.z, 0.001f));
     float k = 1.0f / metresPerRepeat;
-    float3 c = gDetailMap.Sample(gDetailSampler, float2(p.z, -p.y) * k).rgb * w.x
-             + gDetailMap.Sample(gDetailSampler, float2(p.x, p.z) * k).rgb * w.y
-             + gDetailMap.Sample(gDetailSampler, float2(p.x, -p.y) * k).rgb * w.z;
-    float3 mean = gDetailMap.SampleLevel(gDetailSampler, float2(0.5f, 0.5f), 16.0f).rgb;
-    return lerp(float3(1.0f, 1.0f, 1.0f), c / max(mean, float3(0.02f, 0.02f, 0.02f)), 0.8f);
+    float3 c = gDetailMap.Sample(gWrapSampler, float2(p.z, -p.y) * k).rgb * w.x
+             + gDetailMap.Sample(gWrapSampler, float2(p.x, p.z) * k).rgb * w.y
+             + gDetailMap.Sample(gWrapSampler, float2(p.x, -p.y) * k).rgb * w.z;
+    float3 mean = gDetailMap.SampleLevel(gWrapSampler, float2(0.5f, 0.5f), 16.0f).rgb;
+    return lerp(float3(1.0f, 1.0f, 1.0f), c / max(mean, float3(0.02f, 0.02f, 0.02f)), strength);
+}
+
+static float ScreenOcclusion(float2 pixel, float dist)
+{
+    if (gToggles.z < 0.5f) return 1.0f;
+    float2 half0 = floor(gScreen.xy * 0.5f);
+    float2 base = floor(pixel * 0.5f - 0.5f);
+    float2 f = pixel * 0.5f - 0.5f - base;
+    float sum = 0.0f;
+    float weight = 0.0f;
+    for (int y = 0; y < 2; ++y)
+        for (int x = 0; x < 2; ++x)
+        {
+            float2 t = gAoMap.SampleLevel(gClampSampler, (base + float2((float)x + 0.5f, (float)y + 0.5f)) / half0, 0.0f).rg;
+            float w = (x == 0 ? 1.0f - f.x : f.x) * (y == 0 ? 1.0f - f.y : f.y);
+            w = w / (0.02f + abs(t.g - dist) / (0.02f * dist + 0.05f));
+            sum += t.r * w;
+            weight += w;
+        }
+    return sum / max(weight, 0.00001f);
 }
 
 float4 PSMain(VSOut i) : SV_TARGET
@@ -813,13 +995,51 @@ float4 PSMain(VSOut i) : SV_TARGET
     if (id >= M_TEXTURED)
     {
         id -= M_TEXTURED;
-        detail = DetailTexture(i.wpos, N, id == M_BARK ? 1.2f : 2.6f);
+        if (gToggles2.x > 0.5f)
+        {
+            float repeat = id == M_BARK ? 1.2f : (id == M_LAWN ? 3.2f : (id == M_STONE || id == M_TRIM ? 4.6f : 2.4f));
+            float strength = id == M_STONE || id == M_TRIM ? 0.30f : (id == M_LAWN ? 0.55f : 0.7f);
+            detail = DetailTexture(i.wpos, N, repeat, strength);
+        }
     }
     float3 sunDir = SunDirection();
+    float dist = length(gCameraPos - i.wpos);
     float shadow = 1.0f;
     if ((i.flags & 1u) != 0u && id != M_SKY) shadow = ShadowVisibility(i.wpos, N, KeyDir(sunDir));
-    float3 c = ShadeSurface(id, i.wpos, N, i.albedo.rgb, i.rm.x, gCameraPos, sunDir, shadow, float3(0.0f, 0.0f, 0.0f), 0.0f, detail);
+    gPixelOcclusion = ScreenOcclusion(i.pos.xy, dist);
+
+    float3 refl = float3(0.0f, 0.0f, 0.0f);
+    float hasRefl = 0.0f;
+    if (id == M_WATER && gToggles.w > 0.5f && abs(i.wpos.y - gKey.w) < 0.3f)
+    {
+        float fw = dist * PIXEL_ANGLE / max(abs(gCameraPos.y - i.wpos.y) / dist, 0.3f);
+        float3 wn = WaterNormal(i.wpos, N, fw);
+        float2 uv = i.pos.xy * gScreen.zw;
+        // Ripples bend the mirrored ray; the offset shrinks with distance on screen.
+        uv += float2(wn.x, wn.z) * (1.6f / (dist + 9.0f));
+        float2 blur = float2(0.0f, gScreen.w * 1.6f);
+        refl = gReflectionMap.SampleLevel(gClampSampler, uv, 0.0f).rgb * 0.5f
+             + gReflectionMap.SampleLevel(gClampSampler, uv + blur, 0.0f).rgb * 0.25f
+             + gReflectionMap.SampleLevel(gClampSampler, uv - blur, 0.0f).rgb * 0.25f;
+        hasRefl = 1.0f;
+    }
+
+    float3 c = ShadeSurface(id, i.wpos, N, i.albedo.rgb, i.rm.x, gCameraPos, sunDir, shadow, refl, hasRefl, detail);
     return float4(c + gMatEmissive, 1.0f);
+}
+
+// The mirrored view: same materials, one shadow tap, nothing below the water plane.
+float4 PSReflect(VSOut i) : SV_TARGET
+{
+    clip(i.wpos.y - gKey.w - 0.005f);
+    float3 N = normalize(i.nrm);
+    int id = (int)(i.albedo.a + 0.5f);
+    if (id >= M_TEXTURED) id -= M_TEXTURED;
+    float3 sunDir = SunDirection();
+    float shadow = 1.0f;
+    if ((i.flags & 1u) != 0u && id != M_SKY) shadow = ShadowCoarse(i.wpos + N * 0.12f);
+    float3 c = ShadeSurface(id, i.wpos, N, i.albedo.rgb, i.rm.x, gCameraPos, sunDir, shadow, float3(0.0f, 0.0f, 0.0f), 0.0f, float3(1.0f, 1.0f, 1.0f));
+    return float4(c, 1.0f);
 }
 
 struct PSOut

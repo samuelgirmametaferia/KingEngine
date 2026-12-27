@@ -960,6 +960,7 @@ void RenderSystemD3D11::Shutdown()
     SafeRelease(tmp);
     mInputLayout = nullptr;
 
+    mCinematic.reset();
     mPost.Shutdown();
 
     tmp = (IUnknown*)mVS;
@@ -1703,7 +1704,7 @@ void RenderSystemD3D11::RenderGeometryPass(
 
     // We only render to the HDR offscreen target if we're going to tonemap
     // (or if SSAO is enabled, since that path currently depends on HDR/G-buffer).
-    const bool doHdrTarget = (settings.enableHdr && doTonemap) || doSsao;
+    const bool doHdrTarget = !settings.cinematic && ((settings.enableHdr && doTonemap) || doSsao);
 
     if (doHdrTarget)
         EnsureHdrTargets(device, doSsao);
@@ -1737,7 +1738,9 @@ void RenderSystemD3D11::RenderGeometryPass(
     PreparedFrame frame;
     BuildSnapshot(scene, mSnapshotScratch);
 
-    if (!ConsumeReadyFrame(frame))
+    // The cinematic path culls on this thread: it also needs the list for the mirror,
+    // and recorded frames must not depend on worker timing.
+    if (settings.cinematic || !ConsumeReadyFrame(frame))
         BuildPreparedFrame(mSnapshotScratch, frustum, frame);
 
     if (frame.instances.empty() || frame.batches.empty())
@@ -2393,7 +2396,8 @@ void RenderSystemD3D11::RenderGeometryPass(
 PointShadowPassDone:
 
     // Kick prep for the NEXT frame using the same snapshot we already built.
-    EnqueueBuild(mSnapshotScratch, frustum);
+    if (!settings.cinematic)
+        EnqueueBuild(mSnapshotScratch, frustum);
 
     // Optional: Depth prepass (depth-only). This is an engine-owned pass and does not vary per material.
     if (settings.enableDepthPrepass)
@@ -2610,7 +2614,7 @@ PointShadowPassDone:
         {
             if (p.empty())
                 return {};
-            const bool isAbs = (p.size() >= 2 && p[1] == ':') || (p.size() >= 2 && p[0] == '\\' && p[1] == '\\');
+            const bool isAbs = p[0] == '/' || (p.size() >= 2 && p[1] == ':') || (p.size() >= 2 && p[0] == '\\' && p[1] == '\\');
             if (isAbs)
                 return ToWide(p);
             if (!mShaderDir.empty())
@@ -2659,6 +2663,92 @@ PointShadowPassDone:
             std::memcpy(mm.pData, &cbd, sizeof(cbd));
             ctx->Unmap(mg->materialCB, 0);
         }
+    }
+
+    if (settings.cinematic)
+    {
+        const king::render::CinematicSettings& cinematic = *settings.cinematic;
+        if (!mCinematic)
+        {
+            mCinematic = std::make_unique<CinematicD3D11>();
+            if (!mCinematic->Initialize(device, *mShaderCache, mShaderDir))
+                std::printf("Cinematic pipeline failed to initialise.\n");
+        }
+        ShaderProgramD3D11* surface = GetOrCreateProgram(mShaderDir + L"\\campus.hlsl", {});
+        if (!surface)
+        {
+            device.EndGpuEvent();
+            return;
+        }
+
+        const CinematicD3D11::View camera{ viewProj, cameraPos };
+
+        // A second draw list for the mirror, culled by the mirrored frustum.
+        PreparedFrame mirrorList;
+        std::vector<const MaterialGpu*> mirrorMaterials;
+        const int mirror = CinematicD3D11::VisibleMirror(cinematic, viewProj);
+        if (mirror >= 0)
+        {
+            std::vector<SnapshotItem> items;
+            items.reserve(mSnapshotScratch.size());
+            for (const SnapshotItem& item : mSnapshotScratch)
+                if (((cinematic.mirrorSkipIds >> ((uint32_t)(item.albedo.w + 0.5f) % 32u)) & 1u) == 0u)
+                    items.push_back(item);
+            const Mat4x4 mirroredViewProj = CinematicD3D11::Mirrored(camera, cinematic.mirrors[mirror].height).viewProj;
+            BuildPreparedFrame(items, Frustum::FromViewProjection(mirroredViewProj), mirrorList);
+            mirrorMaterials.resize(mirrorList.materials.size(), nullptr);
+            for (size_t i = 0; i < mirrorList.materials.size(); ++i)
+                mirrorMaterials[i] = GetOrCreateMaterialGpu(mirrorList.materialKeys[i], mirrorList.materials[i]);
+        }
+
+        const size_t mainCount = frame.instances.size();
+        EnsureInstanceBuffer(device, mainCount + mirrorList.instances.size());
+        D3D11_MAPPED_SUBRESOURCE instances{};
+        if (!mInstanceVB || FAILED(ctx->Map(mInstanceVB, 0, D3D11_MAP_WRITE_DISCARD, 0, &instances)))
+        {
+            device.EndGpuEvent();
+            return;
+        }
+        std::memcpy(instances.pData, frame.instances.data(), mainCount * sizeof(InstanceData));
+        std::memcpy((InstanceData*)instances.pData + mainCount, mirrorList.instances.data(), mirrorList.instances.size() * sizeof(InstanceData));
+        ctx->Unmap(mInstanceVB, 0);
+
+        auto draw = [&](const PreparedFrame& list, const std::vector<const MaterialGpu*>& materials, uint32_t firstInstance)
+        {
+            for (const Batch& b : list.batches)
+            {
+                if (!b.mesh || !b.mesh->vb || !b.mesh->ib)
+                    continue;
+                const MaterialGpu* mg = b.materialIndex < materials.size() ? materials[b.materialIndex] : nullptr;
+                ID3D11ShaderResourceView* albedo = mg && mg->albedoSRV ? mg->albedoSRV : mTextures.White();
+                ctx->PSSetShaderResources(5, 1, &albedo);
+                ID3D11Buffer* vbs[2] = { b.mesh->vb, mInstanceVB };
+                UINT strides[2] = { (UINT)sizeof(VertexPN), (UINT)sizeof(InstanceData) };
+                UINT offsets[2] = { 0u, 0u };
+                ctx->IASetVertexBuffers(0, 2, vbs, strides, offsets);
+                ctx->IASetIndexBuffer(b.mesh->ib, DXGI_FORMAT_R16_UINT, 0);
+                ctx->DrawIndexedInstanced((UINT)b.mesh->indices.size(), b.instanceCount, 0, 0, firstInstance + b.startInstance);
+            }
+        };
+
+        CinematicD3D11::Frame out;
+        out.view = camera;
+        out.lightCB = mLightCB;
+        out.shadowMap = doShadows ? shadowSrv : nullptr;
+        out.shadowSampler = shadowSamplerLinear;
+        out.surfaceVS = surface->VS();
+        out.surfaceLayout = surface->InputLayout();
+        out.setCamera = [&](const CinematicD3D11::View& view)
+        {
+            UpdateCameraCB(ctx, view.viewProj, view.position, exposure, 0.0f);
+            ctx->VSSetConstantBuffers(0, 1, &mCameraCB);
+            ctx->PSSetConstantBuffers(0, 1, &mCameraCB);
+        };
+        out.drawScene = [&]() { draw(frame, frameMaterials, 0u); };
+        out.drawMirrored = [&]() { draw(mirrorList, mirrorMaterials, (uint32_t)mainCount); };
+        device.EndGpuEvent();
+        mCinematic->Render(device, cinematic, out);
+        return;
     }
 
     // Default shaders (for old materials or compile failures).

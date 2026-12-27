@@ -1,0 +1,84 @@
+// What a scene asks of the cinematic pipeline (planar reflections, ambient occlusion,
+// volumetric light, image based light, temporal antialiasing, bloom and exposure).
+// Plain data, so scenes and tools can fill it without any graphics API.
+#pragma once
+
+#include "../math/types.h"
+
+#include <cstdint>
+#include <vector>
+
+namespace king::render
+{
+
+// A baked sky: latitude-longitude radiance with blurrier copies in the mip chain for
+// rough reflections, and its irradiance as 3 band spherical harmonics.
+struct SkyProbe
+{
+    static constexpr int kWidth = 1024;
+    static constexpr int kHeight = 512;
+    static constexpr int kLevels = 6;
+
+    std::vector<uint16_t> levels[kLevels]; // RGBA half float, row 0 is straight up
+    float sh[9][4] = {};                   // irradiance / pi; the ground is left black
+    uint32_t version = 0;                  // bump after changing the pixels
+};
+
+enum class RenderQuality : uint32_t
+{
+    Low,    // browsers: no occlusion or sun shafts, quarter resolution mirror
+    Medium,
+    High,
+};
+
+struct CinematicSettings
+{
+    RenderQuality quality = RenderQuality::High;
+
+    bool reflections = true;
+    bool ambientOcclusion = true;
+    bool volumetrics = true;
+    bool imageBasedLight = true;
+    bool groundBounce = true;
+    bool detailTextures = true;
+    bool bloom = true;
+    bool autoExposure = true;
+    bool antiAliasing = true;
+
+    const SkyProbe* sky = nullptr;
+    float sunDirection[3] = { 0.3f, 0.6f, -0.7f }; // toward the sun; negative y at night
+    float keyDirection[3] = { 0.3f, 0.6f, -0.7f }; // toward whatever casts shadows
+    float keyColor[3] = { 3.0f, 3.0f, 3.0f };
+    float starBrightness = 0.0f;
+    float seconds = 0.0f;
+
+    // Horizontal mirrors in priority order; only one is rendered per frame.
+    struct Mirror
+    {
+        float height = 0.0f;
+        Float3 boundsMin;
+        Float3 boundsMax;
+    };
+    Mirror mirrors[2];
+    uint32_t mirrorCount = 0;
+    uint32_t mirrorSkipIds = 0; // bit per material id (albedo.a) left out of the mirror
+
+    static constexpr uint32_t kMaxLamps = 24;
+    struct Lamp
+    {
+        float position[3];
+        float range;
+        float color[3];
+        float unused;
+    };
+    Lamp lamps[kMaxLamps] = {};
+    uint32_t lampCount = 0;
+
+    float fogDensity = 0.002f;
+    float exposure = 1.0f;
+    float targetLuminance = 0.3f; // average the automatic exposure steers toward
+    float bloomStrength = 0.06f;
+    float bloomThreshold = 1.4f;
+};
+
+} // namespace king::render

@@ -1,0 +1,500 @@
+#include "cinematic_d3d11.h"
+
+#include "../../math/dxmath.h"
+#include "../../scene/frustum.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+
+namespace king::render::d3d11
+{
+namespace
+{
+
+template <class T>
+void Release(T*& p)
+{
+    if (p)
+    {
+        p->Release();
+        p = nullptr;
+    }
+}
+
+// Mirrors the constant buffer FrameCB in campus.hlsl and campus_post.hlsl.
+struct FrameData
+{
+    Mat4x4 invViewProj, curViewProj, prevViewProj, frameViewProj;
+    float eye[4], screen[4], sun[4], key[4], keyRgb[4], toggles[4], toggles2[4], post[4];
+    float sh[9][4];
+    float lampPos[CinematicSettings::kMaxLamps][4];
+    float lampRgb[CinematicSettings::kMaxLamps][4];
+};
+static_assert(sizeof(FrameData) % 16 == 0, "FrameData must be 16-byte aligned");
+
+void Set4(float (&v)[4], float x, float y, float z, float w)
+{
+    v[0] = x;
+    v[1] = y;
+    v[2] = z;
+    v[3] = w;
+}
+
+float Halton(uint32_t index, uint32_t base)
+{
+    float f = 1.0f, r = 0.0f;
+    for (; index; index /= base)
+    {
+        f /= (float)base;
+        r += f * (float)(index % base);
+    }
+    return r;
+}
+
+template <class T>
+void Update(ID3D11DeviceContext* ctx, ID3D11Buffer* buffer, const T& data)
+{
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    if (SUCCEEDED(ctx->Map(buffer, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)))
+    {
+        std::memcpy(mapped.pData, &data, sizeof(T));
+        ctx->Unmap(buffer, 0);
+    }
+}
+
+void UnbindPixelResources(ID3D11DeviceContext* ctx)
+{
+    ID3D11ShaderResourceView* none[8] = {};
+    ctx->PSSetShaderResources(10, 7, none);
+}
+
+} // namespace
+
+void CinematicD3D11::Target::Release()
+{
+    d3d11::Release(srv);
+    d3d11::Release(rtv);
+    d3d11::Release(dsv);
+    d3d11::Release(texture);
+    width = height = 0;
+}
+
+bool CinematicD3D11::Initialize(RenderDeviceD3D11& device, king::ShaderCache& cache, const std::wstring& shaderDir)
+{
+    Shutdown();
+    mDevice = &device;
+    mCache = &cache;
+    mSurfacePath = shaderDir + L"\\campus.hlsl";
+    mPostPath = shaderDir + L"\\campus_post.hlsl";
+    if (!mFullscreen.Initialize(device, cache, mPostPath, "VSFullscreenMain"))
+        return false;
+
+    ID3D11Device* d = device.Device();
+    D3D11_BUFFER_DESC bd{};
+    bd.Usage = D3D11_USAGE_DYNAMIC;
+    bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+    bd.ByteWidth = sizeof(FrameData);
+    if (FAILED(d->CreateBuffer(&bd, nullptr, &mFrameCB)))
+        return false;
+    bd.ByteWidth = 16;
+    if (FAILED(d->CreateBuffer(&bd, nullptr, &mPassCB)))
+        return false;
+
+    D3D11_SAMPLER_DESC sd{};
+    sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+    sd.MaxLOD = D3D11_FLOAT32_MAX;
+    sd.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT;
+    d->CreateSamplerState(&sd, &mPoint);
+    sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+    d->CreateSamplerState(&sd, &mLinear);
+    sd.Filter = D3D11_FILTER_ANISOTROPIC;
+    sd.MaxAnisotropy = 8;
+    sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_WRAP;
+    d->CreateSamplerState(&sd, &mWrap);
+
+    // Lighting runs against the finished prepass depth.
+    D3D11_DEPTH_STENCIL_DESC dd{};
+    dd.DepthEnable = TRUE;
+    dd.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO;
+    dd.DepthFunc = D3D11_COMPARISON_LESS_EQUAL;
+    d->CreateDepthStencilState(&dd, &mDepthEqual);
+
+    // A mirror reverses the winding of everything it shows.
+    D3D11_RASTERIZER_DESC rd{};
+    rd.FillMode = D3D11_FILL_SOLID;
+    rd.CullMode = D3D11_CULL_BACK;
+    rd.FrontCounterClockwise = FALSE;
+    rd.DepthClipEnable = TRUE;
+    d->CreateRasterizerState(&rd, &mMirrorRaster);
+
+    D3D11_BLEND_DESC blend{};
+    blend.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+    d->CreateBlendState(&blend, &mOpaque);
+    blend.RenderTarget[0].BlendEnable = TRUE;
+    blend.RenderTarget[0].SrcBlend = blend.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ONE;
+    blend.RenderTarget[0].DestBlend = blend.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_ONE;
+    blend.RenderTarget[0].BlendOp = blend.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
+    d->CreateBlendState(&blend, &mAdditive);
+    return mPoint && mLinear && mWrap && mDepthEqual && mMirrorRaster && mOpaque && mAdditive;
+}
+
+void CinematicD3D11::Shutdown()
+{
+    for (Target* t : { &mScene, &mDepth, &mMirror, &mMirrorDepth, &mAo, &mAoBlur, &mVolume, &mComposite, &mHistory[0], &mHistory[1],
+                       &mLuminance, &mAdapted[0], &mAdapted[1], &mSkyMap })
+        t->Release();
+    for (Target& t : mBloom)
+        t.Release();
+    Release(mFrameCB);
+    Release(mPassCB);
+    Release(mPoint);
+    Release(mLinear);
+    Release(mWrap);
+    Release(mDepthEqual);
+    Release(mMirrorRaster);
+    Release(mOpaque);
+    Release(mAdditive);
+    mFullscreen.Shutdown();
+    mSkyVersion = 0;
+    mQuality = ~0u;
+    mHistoryValid = false;
+    mDevice = nullptr;
+}
+
+bool CinematicD3D11::Create(ID3D11Device* device, Target& t, uint32_t w, uint32_t h, DXGI_FORMAT format)
+{
+    w = std::max(w, 1u);
+    h = std::max(h, 1u);
+    if (t.texture && t.width == w && t.height == h)
+        return true;
+    t.Release();
+    D3D11_TEXTURE2D_DESC td{};
+    td.Width = w;
+    td.Height = h;
+    td.MipLevels = 1;
+    td.ArraySize = 1;
+    td.Format = format;
+    td.SampleDesc.Count = 1;
+    td.Usage = D3D11_USAGE_DEFAULT;
+    td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+    if (FAILED(device->CreateTexture2D(&td, nullptr, &t.texture)) || FAILED(device->CreateRenderTargetView(t.texture, nullptr, &t.rtv)) ||
+        FAILED(device->CreateShaderResourceView(t.texture, nullptr, &t.srv)))
+        return false;
+    t.width = w;
+    t.height = h;
+    return true;
+}
+
+bool CinematicD3D11::CreateDepth(ID3D11Device* device, Target& t, uint32_t w, uint32_t h)
+{
+    if (t.texture && t.width == w && t.height == h)
+        return true;
+    t.Release();
+    D3D11_TEXTURE2D_DESC td{};
+    td.Width = w;
+    td.Height = h;
+    td.MipLevels = 1;
+    td.ArraySize = 1;
+    td.Format = DXGI_FORMAT_R32_TYPELESS;
+    td.SampleDesc.Count = 1;
+    td.Usage = D3D11_USAGE_DEFAULT;
+    td.BindFlags = D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_SHADER_RESOURCE;
+    D3D11_DEPTH_STENCIL_VIEW_DESC dv{};
+    dv.Format = DXGI_FORMAT_D32_FLOAT;
+    dv.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2D;
+    D3D11_SHADER_RESOURCE_VIEW_DESC sv{};
+    sv.Format = DXGI_FORMAT_R32_FLOAT;
+    sv.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+    sv.Texture2D.MipLevels = 1;
+    if (FAILED(device->CreateTexture2D(&td, nullptr, &t.texture)) || FAILED(device->CreateDepthStencilView(t.texture, &dv, &t.dsv)) ||
+        FAILED(device->CreateShaderResourceView(t.texture, &sv, &t.srv)))
+        return false;
+    t.width = w;
+    t.height = h;
+    return true;
+}
+
+bool CinematicD3D11::EnsureTargets(RenderDeviceD3D11& device, const CinematicSettings& s)
+{
+    ID3D11Device* d = device.Device();
+    const uint32_t w = device.BackBufferWidth(), h = device.BackBufferHeight();
+    const bool low = s.quality == RenderQuality::Low;
+    const uint32_t part = low ? 4u : 2u; // mirror and volumetric resolution divisor
+    if (mScene.width != w || mScene.height != h || mQuality != (uint32_t)s.quality)
+        mHistoryValid = false;
+    mQuality = (uint32_t)s.quality;
+
+    const DXGI_FORMAT hdr = DXGI_FORMAT_R16G16B16A16_FLOAT;
+    bool ok = Create(d, mScene, w, h, hdr) && CreateDepth(d, mDepth, w, h) && Create(d, mMirror, w / part, h / part, hdr) &&
+              CreateDepth(d, mMirrorDepth, std::max(w / part, 1u), std::max(h / part, 1u)) && Create(d, mAo, w / 2, h / 2, DXGI_FORMAT_R16G16_FLOAT) &&
+              Create(d, mAoBlur, w / 2, h / 2, DXGI_FORMAT_R16G16_FLOAT) && Create(d, mVolume, w / part, h / part, hdr) &&
+              Create(d, mComposite, w, h, hdr) && Create(d, mHistory[0], w, h, hdr) && Create(d, mHistory[1], w, h, hdr) &&
+              Create(d, mLuminance, 64, 36, DXGI_FORMAT_R16_FLOAT) && Create(d, mAdapted[0], 1, 1, DXGI_FORMAT_R16_FLOAT) &&
+              Create(d, mAdapted[1], 1, 1, DXGI_FORMAT_R16_FLOAT);
+    for (int i = 0; i < kBloomLevels && ok; ++i)
+        ok = Create(d, mBloom[i], w >> (i + 1), h >> (i + 1), hdr);
+    return ok;
+}
+
+void CinematicD3D11::UploadSky(ID3D11DeviceContext* ctx, const SkyProbe& sky)
+{
+    if (!mSkyMap.texture)
+    {
+        D3D11_TEXTURE2D_DESC td{};
+        td.Width = SkyProbe::kWidth;
+        td.Height = SkyProbe::kHeight;
+        td.MipLevels = SkyProbe::kLevels;
+        td.ArraySize = 1;
+        td.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+        td.SampleDesc.Count = 1;
+        td.Usage = D3D11_USAGE_DEFAULT;
+        td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        if (FAILED(mDevice->Device()->CreateTexture2D(&td, nullptr, &mSkyMap.texture)) ||
+            FAILED(mDevice->Device()->CreateShaderResourceView(mSkyMap.texture, nullptr, &mSkyMap.srv)))
+            return;
+    }
+    for (int level = 0; level < SkyProbe::kLevels; ++level)
+    {
+        const uint32_t w = SkyProbe::kWidth >> level, h = SkyProbe::kHeight >> level;
+        if (sky.levels[level].size() == (size_t)w * h * 4)
+            ctx->UpdateSubresource(mSkyMap.texture, (UINT)level, nullptr, sky.levels[level].data(), w * 8, 0);
+    }
+    mSkyVersion = sky.version;
+}
+
+int CinematicD3D11::VisibleMirror(const CinematicSettings& s, const Mat4x4& viewProj)
+{
+    if (!s.reflections)
+        return -1;
+    const Frustum frustum = Frustum::FromViewProjection(viewProj);
+    for (uint32_t i = 0; i < s.mirrorCount; ++i)
+        if (frustum.Intersects(AABB{ s.mirrors[i].boundsMin, s.mirrors[i].boundsMax }))
+            return (int)i;
+    return -1;
+}
+
+CinematicD3D11::View CinematicD3D11::Mirrored(const View& view, float height)
+{
+    // Row vectors: reflect about y = height, then apply the camera.
+    Mat4x4 mirror;
+    mirror.m[5] = -1.0f;
+    mirror.m[13] = 2.0f * height;
+    View out;
+    out.viewProj = dx::StoreMat4x4(dx::LoadMat4x4(mirror) * dx::LoadMat4x4(view.viewProj));
+    out.position = { view.position.x, 2.0f * height - view.position.y, view.position.z };
+    return out;
+}
+
+void CinematicD3D11::SetPass(ID3D11DeviceContext* ctx, float x, float y, float z, float w)
+{
+    const float data[4] = { x, y, z, w };
+    Update(ctx, mPassCB, data);
+    ctx->PSSetConstantBuffers(6, 1, &mPassCB);
+}
+
+void CinematicD3D11::Pass(ID3D11DeviceContext* ctx, const char* entry, const Target& out, float z, float w, const Target* source, bool additive)
+{
+    std::string error;
+    ID3D11PixelShader* ps = mFullscreen.GetOrCreatePS(*mDevice, *mCache, mPostPath, entry, {}, &error);
+    if (!ps)
+    {
+        std::printf("Cinematic: %s\n", error.c_str());
+        return;
+    }
+    D3D11_VIEWPORT vp{ 0.0f, 0.0f, (float)out.width, (float)out.height, 0.0f, 1.0f };
+    mFullscreen.Begin(ctx, out.rtv, vp);
+    if (additive)
+    {
+        const float factor[4] = {};
+        ctx->OMSetBlendState(mAdditive, factor, 0xFFFFFFFFu);
+    }
+    SetPass(ctx, source ? 1.0f / (float)source->width : 1.0f / (float)out.width, source ? 1.0f / (float)source->height : 1.0f / (float)out.height, z, w);
+    if (source)
+        ctx->PSSetShaderResources(14, 1, &source->srv);
+    ctx->PSSetShader(ps, nullptr, 0);
+    mFullscreen.Draw(ctx);
+    UnbindPixelResources(ctx);
+}
+
+void CinematicD3D11::Render(RenderDeviceD3D11& device, const CinematicSettings& s, const Frame& frame)
+{
+    ID3D11DeviceContext* ctx = device.Context();
+    if (!mFrameCB || !EnsureTargets(device, s))
+        return;
+    if (s.sky && (s.sky->version != mSkyVersion || !mSkyMap.srv))
+        UploadSky(ctx, *s.sky);
+
+    std::string error;
+    ID3D11PixelShader* psSurface = mFullscreen.GetOrCreatePS(device, *mCache, mSurfacePath, "PSMain", {}, &error);
+    ID3D11PixelShader* psMirror = mFullscreen.GetOrCreatePS(device, *mCache, mSurfacePath, "PSReflect", {}, &error);
+    if (!psSurface || !psMirror)
+    {
+        std::printf("Cinematic: %s\n", error.c_str());
+        return;
+    }
+
+    const bool low = s.quality == RenderQuality::Low;
+    const float w = (float)mScene.width, h = (float)mScene.height;
+    const bool ao = s.ambientOcclusion && !low;
+    const int mirror = VisibleMirror(s, frame.view.viewProj);
+    ++mFrameIndex;
+
+    // Sub-pixel camera offset from a short low discrepancy sequence.
+    View view = frame.view;
+    if (s.antiAliasing)
+    {
+        Mat4x4 jitter;
+        const uint32_t i = mFrameIndex % 8u + 1u;
+        jitter.m[12] = (Halton(i, 2) - 0.5f) * 2.0f / w;
+        jitter.m[13] = (Halton(i, 3) - 0.5f) * 2.0f / h;
+        view.viewProj = dx::StoreMat4x4(dx::LoadMat4x4(view.viewProj) * dx::LoadMat4x4(jitter));
+    }
+
+    FrameData f{};
+    f.invViewProj = dx::StoreMat4x4(DirectX::XMMatrixInverse(nullptr, dx::LoadMat4x4(view.viewProj)));
+    f.curViewProj = frame.view.viewProj;
+    f.prevViewProj = mHistoryValid ? mPreviousViewProj : frame.view.viewProj;
+    f.frameViewProj = view.viewProj;
+    Set4(f.eye, view.position.x, view.position.y, view.position.z, s.seconds);
+    Set4(f.screen, w, h, 1.0f / w, 1.0f / h);
+    Set4(f.sun, s.sunDirection[0], s.sunDirection[1], s.sunDirection[2], s.starBrightness);
+    Set4(f.key, s.keyDirection[0], s.keyDirection[1], s.keyDirection[2], mirror >= 0 ? s.mirrors[mirror].height : -1000.0f);
+    Set4(f.keyRgb, s.keyColor[0], s.keyColor[1], s.keyColor[2], s.volumetrics && !low ? s.fogDensity : 0.0f);
+    Set4(f.toggles, s.imageBasedLight && mSkyMap.srv ? 1.0f : 0.0f, s.groundBounce ? 1.0f : 0.0f, ao ? 1.0f : 0.0f, mirror >= 0 ? 1.0f : 0.0f);
+    Set4(f.toggles2, s.detailTextures ? 1.0f : 0.0f, (float)s.quality, s.exposure, s.bloom ? s.bloomStrength : 0.0f);
+    Set4(f.post, s.autoExposure ? 1.0f : 0.0f, s.antiAliasing ? 1.0f : 0.0f, mHistoryValid ? 1.0f : 0.0f, (float)std::min(s.lampCount, CinematicSettings::kMaxLamps));
+    if (s.sky)
+        std::memcpy(f.sh, s.sky->sh, sizeof(f.sh));
+    for (uint32_t i = 0; i < s.lampCount && i < CinematicSettings::kMaxLamps; ++i)
+    {
+        const CinematicSettings::Lamp& l = s.lamps[i];
+        Set4(f.lampPos[i], l.position[0], l.position[1], l.position[2], l.range);
+        Set4(f.lampRgb[i], l.color[0], l.color[1], l.color[2], 0.0f);
+    }
+    Update(ctx, mFrameCB, f);
+
+    ctx->PSSetConstantBuffers(5, 1, &mFrameCB);
+    ID3D11SamplerState* samplers[2] = { mWrap, mLinear };
+    ctx->PSSetSamplers(6, 2, samplers);
+    ctx->PSSetSamplers(2, 1, &mPoint);
+
+    const float blendFactor[4] = {};
+    auto bindSurface = [&](const D3D11_VIEWPORT& vp, ID3D11RasterizerState* rs, ID3D11DepthStencilState* dss, ID3D11PixelShader* ps) {
+        ctx->RSSetViewports(1, &vp);
+        ctx->RSSetState(rs);
+        ctx->OMSetDepthStencilState(dss, 0);
+        ctx->OMSetBlendState(mOpaque, blendFactor, 0xFFFFFFFFu);
+        ctx->IASetInputLayout(frame.surfaceLayout);
+        ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        ctx->VSSetShader(frame.surfaceVS, nullptr, 0);
+        ctx->PSSetShader(ps, nullptr, 0);
+        ctx->PSSetConstantBuffers(1, 1, &frame.lightCB);
+        ctx->PSSetShaderResources(0, 1, &frame.shadowMap);
+        ctx->PSSetSamplers(1, 1, &frame.shadowSampler);
+    };
+
+    // Mirrored view.
+    if (mirror >= 0)
+    {
+        const View mirrored = Mirrored(view, s.mirrors[mirror].height);
+        frame.setCamera(mirrored);
+        const float black[4] = {};
+        ctx->ClearRenderTargetView(mMirror.rtv, black);
+        ctx->ClearDepthStencilView(mMirrorDepth.dsv, D3D11_CLEAR_DEPTH, 1.0f, 0);
+        ctx->OMSetRenderTargets(1, &mMirror.rtv, mMirrorDepth.dsv);
+        const D3D11_VIEWPORT vp{ 0.0f, 0.0f, (float)mMirror.width, (float)mMirror.height, 0.0f, 1.0f };
+        bindSurface(vp, mMirrorRaster, device.DSS(), psMirror);
+        ctx->PSSetShaderResources(12, 1, &mSkyMap.srv);
+        frame.drawMirrored();
+        UnbindPixelResources(ctx);
+    }
+
+    // Depth prepass: feeds occlusion and means every pixel is shaded once.
+    frame.setCamera(view);
+    const D3D11_VIEWPORT full{ 0.0f, 0.0f, w, h, 0.0f, 1.0f };
+    ctx->ClearDepthStencilView(mDepth.dsv, D3D11_CLEAR_DEPTH, 1.0f, 0);
+    ctx->OMSetRenderTargets(0, nullptr, mDepth.dsv);
+    bindSurface(full, device.RS(), device.DSS(), nullptr);
+    frame.drawScene();
+
+    if (ao)
+    {
+        ctx->PSSetShaderResources(13, 1, &mDepth.srv);
+        Pass(ctx, "PSAo", mAo);
+        Pass(ctx, "PSAoBlurX", mAoBlur, 0.0f, 0.0f, &mAo);
+        Pass(ctx, "PSAoBlurY", mAo, 0.0f, 0.0f, &mAoBlur);
+    }
+
+    // Lighting.
+    const float black[4] = {};
+    ctx->ClearRenderTargetView(mScene.rtv, black);
+    ctx->OMSetRenderTargets(1, &mScene.rtv, mDepth.dsv);
+    bindSurface(full, device.RS(), mDepthEqual, psSurface);
+    ID3D11ShaderResourceView* maps[3] = { mMirror.srv, mAo.srv, mSkyMap.srv };
+    ctx->PSSetShaderResources(10, 3, maps);
+    frame.drawScene();
+    UnbindPixelResources(ctx);
+    ctx->OMSetRenderTargets(0, nullptr, nullptr);
+
+    const Target* image = &mScene;
+    if (s.volumetrics)
+    {
+        const float steps = low ? 0.0f : s.quality == RenderQuality::High ? 22.0f : 12.0f;
+        ctx->PSSetConstantBuffers(1, 1, &frame.lightCB);
+        ctx->PSSetShaderResources(0, 1, &frame.shadowMap);
+        ctx->PSSetSamplers(1, 1, &frame.shadowSampler);
+        ctx->PSSetShaderResources(13, 1, &mDepth.srv);
+        Pass(ctx, "PSVolume", mVolume, steps);
+        ctx->PSSetShaderResources(13, 1, &mDepth.srv);
+        ctx->PSSetShaderResources(15, 1, &mVolume.srv);
+        Pass(ctx, "PSComposite", mComposite, low ? 0.25f : 0.5f, 0.0f, &mScene);
+        image = &mComposite;
+    }
+
+    const uint32_t now = mFrameIndex & 1u, before = now ^ 1u;
+    if (s.antiAliasing)
+    {
+        ctx->PSSetShaderResources(13, 1, &mDepth.srv);
+        ctx->PSSetShaderResources(16, 1, &mHistory[before].srv);
+        Pass(ctx, "PSTaa", mHistory[now], 0.0f, 0.0f, image);
+        image = &mHistory[now];
+    }
+
+    if (s.bloom)
+    {
+        const int levels = low ? 4 : kBloomLevels;
+        Pass(ctx, "PSBloomFirst", mBloom[0], s.bloomThreshold, 0.0f, image);
+        for (int i = 1; i < levels; ++i)
+            Pass(ctx, "PSBloomDown", mBloom[i], 0.0f, 0.0f, &mBloom[i - 1]);
+        for (int i = levels - 2; i >= 0; --i)
+            Pass(ctx, "PSBloomUp", mBloom[i], 0.0f, 0.0f, &mBloom[i + 1], true);
+    }
+
+    if (s.autoExposure)
+    {
+        Pass(ctx, "PSLuminance", mLuminance, 0.0f, 0.0f, image);
+        ctx->PSSetShaderResources(16, 1, &mAdapted[before].srv);
+        Pass(ctx, "PSAdapt", mAdapted[now], 0.05f, 0.0f, &mLuminance);
+    }
+
+    ID3D11PixelShader* final = mFullscreen.GetOrCreatePS(device, *mCache, mPostPath, "PSFinal", {}, &error);
+    if (final && device.RTV())
+    {
+        mFullscreen.Begin(ctx, device.RTV(), device.Viewport());
+        SetPass(ctx, 1.0f / w, 1.0f / h, s.targetLuminance, 0.0f);
+        ctx->PSSetShaderResources(14, 1, &image->srv);
+        ctx->PSSetShaderResources(15, 1, &mBloom[0].srv);
+        ctx->PSSetShaderResources(16, 1, &mAdapted[now].srv);
+        ctx->PSSetShader(final, nullptr, 0);
+        mFullscreen.Draw(ctx);
+        UnbindPixelResources(ctx);
+    }
+
+    mPreviousViewProj = frame.view.viewProj;
+    mHistoryValid = true;
+}
+
+} // namespace king::render::d3d11

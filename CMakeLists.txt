@@ -31,6 +31,8 @@ set(KING_ENGINE_SOURCES
     src/king/render/d3d11/render_system_d3d11.cpp
     src/king/render/d3d11/fullscreen_pass_d3d11.cpp
     src/king/render/d3d11/post_process_d3d11.cpp
+    src/king/render/d3d11/cinematic_d3d11.cpp
+    src/king/ui/overlay.cpp
     src/king/render/d3d11/shader_program_d3d11.cpp
     src/king/render/d3d11/texture_manager_d3d11.cpp
     src/king/systems/camera_system.cpp
