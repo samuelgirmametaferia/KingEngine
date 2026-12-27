@@ -164,11 +164,13 @@ public:
             cc->camera.SetPosition(k.position);
             t->position = k.position;
         }
-        else if (!mHold)
+        else if (!mHold && dt > 0.0f)
         {
-            // Settle onto steps and ground even while standing still.
+            // The one place gravity and collision run: walk the steps asked for
+            // since the last frame, or just settle while standing still.
             Float3 eye = cc->camera.Position();
-            mCampus.Move(eye, { 0.0f, 0.0f, 0.0f }, dt);
+            mCampus.Move(eye, { mWish.x / dt, 0.0f, mWish.z / dt }, dt);
+            mWish = {};
             cc->camera.SetPosition(eye);
             t->position = eye;
             mWalker = eye;
@@ -185,12 +187,11 @@ public:
             return;
         }
         mHold = false;
-        // The app proposes a free-fly position; walk toward it with collision.
-        Float3 eye = mWalker;
-        const float dt = 1.0f / 60.0f;
-        mCampus.Move(eye, { (next.x - eye.x) / dt, 0.0f, (next.z - eye.z) / dt }, dt);
-        next = eye;
-        mWalker = eye;
+        // The app proposes a free-fly position; remember the step for Update and
+        // leave the camera where it is until then.
+        mWish.x += next.x - mWalker.x;
+        mWish.z += next.z - mWalker.z;
+        next = mWalker;
     }
 
     void Configure(RenderSettings& settings) const override
@@ -398,6 +399,7 @@ private:
     SceneOptions mOptions;
     mutable campus::Campus mCampus; // walking state advances inside ConstrainCamera
     mutable Float3 mWalker{};
+    mutable Float3 mWish{}; // walking asked for but not yet taken
     campus::SkyBaker mBaker;
     render::SkyProbe mSky[2];
     int mShown = 0;

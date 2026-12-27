@@ -1319,8 +1319,8 @@ void Furniture(Builder& b)
         addLamp(-LAMP_X, LAMP_Z0 + LAMP_DZ * (float)i);
         addLamp(LAMP_X, LAMP_Z0 + LAMP_DZ * (float)i);
     }
-    for (int i = -3; i <= 2; ++i) // facade floods, matching the shader
-        b.campus.lights.push_back({ { (float)i * 8.4f, 3.5f, 63.2f }, { 1.0f, 0.72f, 0.42f }, 2.6f, 30.0f });
+    for (int i = -2; i <= 2; ++i) // facade floods, matching the shader
+        b.campus.lights.push_back({ { (float)i * 9.0f, TERRACE_Y + 0.25f, 64.6f }, { 1.0f, 0.72f, 0.42f }, 2.6f, 30.0f });
 
     // Surveyed street lamps outside the court (the court's own are artistic licence).
     for (const survey::Point& p : survey::lamps)

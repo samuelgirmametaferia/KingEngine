@@ -45,7 +45,7 @@ static const float TREE_DZ = 10.5f;
 static const float TREE_COUNT = 10.0f;
 static const float WATER_Y = 0.12f;
 static const float RIVER_Y = -1.6f;
-static const float TERRACE_Y = 3.15f;
+static const float TERRACE_Y = 2.1f;
 static const float PIXEL_ANGLE = 0.0011f;
 
 // ---- noise -------------------------------------------------------------------
@@ -215,21 +215,16 @@ static float BoxDist2D(float x, float z, float x0, float z0, float x1, float z1)
 static float ContactAO(float3 p, float3 n)
 {
     float ax = abs(p.x);
-    float base = p.y > TERRACE_Y - 0.05f && ax < 33.0f && p.z > 60.0f ? TERRACE_Y : 0.0f;
+    float base = p.y > TERRACE_Y - 0.05f && ax < 25.8f && p.z > 62.0f ? TERRACE_Y : 0.0f;
     float h = max(p.y - base, 0.0f);
-    float d = min(BoxDist2D(ax, p.z, 37.8f, 16.8f, 60.0f, 110.0f), BoxDist2D(ax, p.z, 50.4f, -63.0f, 72.0f, 16.8f));
-    d = min(d, BoxDist2D(ax, p.z, 0.0f, 71.4f, 38.0f, 100.0f));
+    // Footprints of the buildings around the court, mirrored in x.
+    float d = min(BoxDist2D(ax, p.z, 54.3f, -38.0f, 74.0f, 88.0f), BoxDist2D(ax, p.z, 25.8f, 68.6f, 54.3f, 88.0f));
+    d = min(d, BoxDist2D(ax, p.z, 0.0f, 69.5f, 25.8f, 119.0f));
+    d = min(d, BoxDist2D(ax, p.z, 52.0f, -96.0f, 123.0f, -16.0f));
     float ao = 1.0f - 0.45f * exp(-d * 0.55f) * exp(-h * 0.45f);
     // Under the portico.
-    if (ax < 23.0f && p.z > 65.5f && p.z < 72.0f && p.y < 19.0f && p.y > 2.0f)
-        ao *= lerp(1.0f, 0.55f, smoothstep(65.6f, 68.5f, p.z) * (0.4f + 0.6f * smoothstep(3.0f, 18.0f, p.y)));
-    // Under the tree canopies.
-    if (p.y < 1.0f && p.z > TREE_Z0 - 6.0f && p.z < TREE_Z0 + TREE_DZ * TREE_COUNT)
-    {
-        float tx = min(abs(ax - TREE_X0), abs(ax - TREE_X1));
-        float tz = abs(p.z - TREE_Z0 - TREE_DZ * floor((p.z - TREE_Z0) / TREE_DZ + 0.5f));
-        ao *= 1.0f - 0.35f * saturate(1.0f - sqrt(tx * tx + tz * tz) / 6.0f);
-    }
+    if (ax < 21.9f && p.z > 65.3f && p.z < 69.6f && p.y < 16.6f && p.y > TERRACE_Y - 0.1f)
+        ao *= lerp(1.0f, 0.55f, smoothstep(65.3f, 68.0f, p.z) * (0.4f + 0.6f * smoothstep(3.0f, 15.0f, p.y)));
     if (n.y < -0.5f) ao *= 0.75f;
     return ao;
 }
@@ -367,6 +362,7 @@ static Surf MakeSurface(int id, float3 p, float3 n, float3 tint, float rough, fl
         g = lerp(g, float3(0.150f, 0.135f, 0.062f), smoothstep(0.52f, 0.86f, mid) * 0.55f); // dry patches
         g = lerp(g, float3(0.030f, 0.062f, 0.026f), smoothstep(0.55f, 0.80f, NoiseAA(p, 0.37f, fw)) * 0.6f); // clover
         g = g * (1.0f + stripe * 0.16f + (tuft - 0.5f) * 0.45f);
+        g = g * 1.4f; // keeps shaded turf readable against the pale stone
         if (id == M_BLADE)
         {
             float t = saturate(p.y / 0.13f);
@@ -525,10 +521,11 @@ static float3 NightLights(float3 p, float3 n, float3 sunDir)
     // Facade floodlights washing up the portico.
     if (p.z > 58.0f && abs(p.x) < 34.0f)
     {
-        float j = clamp(floor(p.x / 8.4f), -3.0f, 2.0f);
+        // Set into the terrace in front of every other bay.
+        float j = clamp(floor(p.x / 9.0f), -2.0f, 1.0f);
         for (int i = 0; i < 2; ++i)
         {
-            float3 lp = float3((j + (float)i) * 8.4f, 3.5f, 63.2f);
+            float3 lp = float3((j + (float)i) * 9.0f, TERRACE_Y + 0.25f, 64.6f);
             float3 d = lp - p;
             float d2 = dot(d, d);
             float ndl = saturate(dot(n, d * (1.0f / sqrt(d2 + 0.0001f))));
