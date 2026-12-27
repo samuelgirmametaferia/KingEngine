@@ -391,9 +391,7 @@ static Surf MakeSurface(int id, float3 p, float3 n, float3 tint, float rough, fl
         s.albedo = s.albedo * (0.86f + 0.24f * tone + (speck - 0.5f) * 0.55f + (blot - 0.5f) * 0.25f);
         s.albedo = s.albedo * (1.0f - 0.5f * joint);
         s.normal = Bump(p, n, 14.0f, 0.25f, fw);
-        float wet = smoothstep(0.58f, 0.80f, NoiseAA(p, 0.17f, fw));
-        s.rough = id == M_PAVER ? 0.65f - 0.45f * wet : 0.7f;
-        if (id == M_PAVER) s.albedo = s.albedo * (1.0f - 0.3f * wet);
+        s.rough = id == M_PAVER ? 0.86f : 0.78f; // dry stone: no mirror at grazing angles
     }
     else if (id == M_BARK)
     {
@@ -584,8 +582,10 @@ static float3 ShadeSurface(int id, float3 p, float3 n, float3 tint, float rough,
     Surf s = MakeSurface(id, p, n, tint, rough, fw, sunDir);
     s.albedo = s.albedo * detail; // scanned texture variation, (1,1,1) when absent
     float3 N = s.normal;
-    float ao = s.ao * ContactAO(p, n);
     float screenAo = PixelAO(); // occlusion of ambient light only
+    // The analytic and screen space estimates overlap, so take the stronger one
+    // rather than multiplying them into black corners.
+    float ao = s.ao * min(lerp(1.0f, ContactAO(p, n), 0.75f), lerp(1.0f, screenAo, 0.9f));
     float3 L = KeyDir(sunDir);
     float3 key = KeyColor(sunDir);
     float ndl = saturate(dot(N, L));
@@ -594,7 +594,9 @@ static float3 ShadeSurface(int id, float3 p, float3 n, float3 tint, float rough,
     float3 F0 = lerp(float3(0.04f, 0.04f, 0.04f), s.albedo, s.metal);
 
     float3 amb = AmbientLight(N, sunDir);
-    float3 color = diff * (amb + GroundBounce(p, N)) * (ao * screenAo);
+    float3 bounced = amb + GroundBounce(p, N);
+    float3 color = diff * bounced * ao;
+    color = color + diff * bounced * (s.trans * 0.7f); // leaves and blades also pass on skylight
 
     float3 H = normalize(L + V);
     float ndh = saturate(dot(N, H));
@@ -633,10 +635,10 @@ static float3 ShadeSurface(int id, float3 p, float3 n, float3 tint, float rough,
         }
         if (id == M_WATER) Fe = float3(0.10f, 0.11f, 0.12f) + float3(0.85f, 0.85f, 0.85f) * pow(1.0f - ndv, 3.0f);
         float strength = id == M_GLASS || id == M_WATER ? 1.0f : gloss;
-        color = color * (float3(1.0f, 1.0f, 1.0f) - Fe * strength) + env * Fe * (strength * (id == M_WATER ? 1.0f : ao * screenAo));
+        color = color * (float3(1.0f, 1.0f, 1.0f) - Fe * strength) + env * Fe * (strength * (id == M_WATER ? 1.0f : ao));
     }
 
-    color = color + diff * NightLights(p, N, sunDir) * (ao * lerp(1.0f, screenAo, 0.5f)) + s.emissive;
+    color = color + diff * NightLights(p, N, sunDir) * lerp(1.0f, ao, 0.7f) + s.emissive;
     return Haze(color, p, cam, sunDir);
 }
 
@@ -794,7 +796,9 @@ static float3 AmbientLight(float3 n, float3 sunDir)
     float3 c = gSH[0].rgb * 0.282095f + gSH[1].rgb * (0.488603f * n.y) + gSH[2].rgb * (0.488603f * n.z) + gSH[3].rgb * (0.488603f * n.x)
              + gSH[4].rgb * (1.092548f * n.x * n.y) + gSH[5].rgb * (1.092548f * n.y * n.z) + gSH[6].rgb * (0.315392f * (3.0f * n.z * n.z - 1.0f))
              + gSH[7].rgb * (1.092548f * n.x * n.z) + gSH[8].rgb * (0.546274f * (n.x * n.x - n.y * n.y));
-    return max(c, float3(0.0f, 0.0f, 0.0f)) + float3(0.010f, 0.013f, 0.022f) * NightFactor(sunDir);
+    // Lifted: a single bounce and a clear sky alone leave shaded walls far darker
+    // than the eye sees them.
+    return max(c, float3(0.0f, 0.0f, 0.0f)) * 1.45f + float3(0.016f, 0.020f, 0.032f) * NightFactor(sunDir);
 }
 
 static float3 Reflection(float3 r, float3 sunDir, float rough)
@@ -833,15 +837,18 @@ static float ShadowCoarse(float3 p)
 static float3 GroundBounce(float3 p, float3 n)
 {
     if (gToggles.y < 0.5f) return float3(0.0f, 0.0f, 0.0f);
+    float3 up = max(gSH[0].rgb * 0.282095f + gSH[1].rgb * 0.488603f, float3(0.0f, 0.0f, 0.0f));
+    // Light handed around by the surrounding stone walls: a warm, nearly even fill
+    // that follows the sun.
+    float3 around = (gKeyRgb.rgb * (0.045f + 0.075f * saturate(gKey.y)) + up * 0.22f) * float3(1.0f, 0.93f, 0.83f);
     float down = 0.5f - 0.5f * n.y;
-    if (down <= 0.01f) return float3(0.0f, 0.0f, 0.0f);
+    if (down <= 0.01f) return around;
     float ax = abs(p.x);
     float paved = max(smoothstep(11.0f, 13.0f, ax) * (1.0f - smoothstep(19.0f, 21.0f, ax)), smoothstep(43.0f, 47.0f, p.z));
     float3 albedo = lerp(float3(0.085f, 0.130f, 0.040f), float3(0.34f, 0.28f, 0.21f), paved);
     float3 q = float3(p.x + n.x * 3.0f, 0.15f, p.z + n.z * 3.0f);
-    float3 up = gSH[0].rgb * 0.282095f + gSH[1].rgb * 0.488603f;
-    float3 irradiance = gKeyRgb.rgb * (saturate(gKey.y) * ShadowCoarse(q)) + max(up, float3(0.0f, 0.0f, 0.0f));
-    return albedo * irradiance * (down * 1.7f * exp(-max(p.y, 0.0f) * 0.05f));
+    float3 irradiance = gKeyRgb.rgb * (saturate(gKey.y) * ShadowCoarse(q)) + up;
+    return around + albedo * irradiance * (down * 1.7f * exp(-max(p.y, 0.0f) * 0.05f));
 }
 
 static float3 Haze(float3 c, float3 p, float3 cam, float3 sunDir)

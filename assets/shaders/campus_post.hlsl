@@ -392,7 +392,7 @@ float4 PSFinal(FSOut i) : SV_TARGET
     if (gPost.x > 0.5f)
     {
         float average = exp(gThird.SampleLevel(gPointSampler, float2(0.5f, 0.5f), 0.0f).r);
-        exposure *= clamp(pow(gPass.z / max(average, 0.001f), 0.55f), 0.72f, 1.45f);
+        exposure *= clamp(pow(gPass.z / max(average, 0.001f), 0.6f), 0.72f, 1.9f);
     }
     float3 bloom = float3(0.0f, 0.0f, 0.0f);
     if (gToggles2.w > 0.0f) bloom = gSecond.SampleLevel(gLinearSampler, i.uv, 0.0f).rgb * gToggles2.w;
