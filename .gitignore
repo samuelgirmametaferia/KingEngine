@@ -2,3 +2,4 @@ build-mac/
 build-web/
 web/king.js
 web/king.wasm
+.DS_Store
