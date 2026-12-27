@@ -98,11 +98,13 @@ public:
                 mSettings.*effect.flag = false;
 
         const std::string assets = AssetDirectory();
-        mCampus.textureDirectory = assets;
         mCampus.Build(scene, mSettings.quality == RenderQuality::Low ? campus::Quality::Low : campus::Quality::High);
         mBaker.day.Load((assets + "/day.hdr").c_str());
         mBaker.dusk.Load((assets + "/dusk.hdr").c_str());
         mSettings.sky = &mSky[0];
+        // Order matches PbrLayerOf in campus.hlsl.
+        mSettings.materialFolder = assets + "/pbr";
+        mSettings.materials = { "limestone", "lawn", "paving", "granite", "asphalt", "bark", "wood", "bronze", "roof" };
 
         const campus::ReflectionPlane* planes[2] = { &mCampus.pool, &mCampus.river };
         for (int i = 0; i < 2; ++i)

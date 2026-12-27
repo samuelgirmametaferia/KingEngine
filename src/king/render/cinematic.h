@@ -6,6 +6,7 @@
 #include "../math/types.h"
 
 #include <cstdint>
+#include <string>
 #include <vector>
 
 namespace king::render
@@ -46,6 +47,12 @@ struct CinematicSettings
     bool antiAliasing = true;
 
     const SkyProbe* sky = nullptr;
+
+    // Physically based material sets, <folder>/<name>/{color,normal,arm}.jpg with
+    // ambient occlusion, roughness and metalness packed in arm. The position in the
+    // list is the layer the surface shader samples.
+    std::string materialFolder;
+    std::vector<std::string> materials;
     float sunDirection[3] = { 0.3f, 0.6f, -0.7f }; // toward the sun; negative y at night
     float keyDirection[3] = { 0.3f, 0.6f, -0.7f }; // toward whatever casts shadows
     float keyColor[3] = { 3.0f, 3.0f, 3.0f };

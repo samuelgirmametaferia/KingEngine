@@ -4,13 +4,23 @@ All from Poly Haven, licence CC0 1.0.
 
 | File | Source |
 |---|---|
-| stone.jpg | https://polyhaven.com/a/sandstone_blocks_08 |
-| bark.jpg | https://polyhaven.com/a/bark_brown_02 |
-| paving.jpg | https://polyhaven.com/a/concrete_floor_02 |
-| granite.jpg | https://polyhaven.com/a/granite_tile |
-| grass.jpg | https://polyhaven.com/a/leafy_grass |
-| bronze.jpg | https://polyhaven.com/a/rusty_metal_02 |
 | day.hdr | https://polyhaven.com/a/kloofendal_48d_partly_cloudy_puresky |
 | dusk.hdr | https://polyhaven.com/a/qwantani_dusk_2_puresky |
 
 Map data from OpenStreetMap contributors, ODbL.
+
+Material maps in pbr/, all from Poly Haven, licence CC0 1.0 (large ones reduced to 1024 pixels).
+
+| Material | Source |
+|---|---|
+| limestone | https://polyhaven.com/a/sandstone_blocks_08 |
+| lawn | https://polyhaven.com/a/leafy_grass |
+| paving | https://polyhaven.com/a/concrete_pavement |
+| granite | https://polyhaven.com/a/granite_tile |
+| asphalt | https://polyhaven.com/a/asphalt_02 |
+| bark | https://polyhaven.com/a/bark_brown_02 |
+| wood | https://polyhaven.com/a/weathered_planks |
+| roof | https://polyhaven.com/a/gravel_concrete_03 |
+| bronze | https://polyhaven.com/a/green_metal_rust |
+
+The limestone normal and occlusion/roughness maps are derived from its colour map.

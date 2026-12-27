@@ -1,4 +1,7 @@
 #include "texture_manager_d3d11.h"
+#ifndef _WIN32
+#include "../../../platform/image_io.h"
+#endif
 
 #ifdef _WIN32
 #include <wincodec.h>
@@ -204,9 +207,14 @@ bool TextureManagerD3D11::LoadWicRgba8(const std::wstring& path, std::vector<uin
 }
 #else
 // Image files are decoded with WIC; other platforms fall back to white.
-bool TextureManagerD3D11::LoadWicRgba8(const std::wstring&, std::vector<uint8_t>&, uint32_t&, uint32_t&)
+bool TextureManagerD3D11::LoadWicRgba8(const std::wstring& path, std::vector<uint8_t>& outRgba, uint32_t& outW, uint32_t& outH)
 {
-    return false;
+    // Paths are built from ASCII names under the program's folder; separators may
+    // be Windows ones.
+    std::string narrow(path.begin(), path.end());
+    for (char& c : narrow)
+        if (c == '\\') c = '/';
+    return king::platform::DecodeImage(narrow, outRgba, outW, outH);
 }
 #endif
 

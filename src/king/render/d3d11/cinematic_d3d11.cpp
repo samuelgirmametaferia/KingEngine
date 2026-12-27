@@ -2,6 +2,7 @@
 
 #include "../../math/dxmath.h"
 #include "../../scene/frustum.h"
+#include "texture_manager_d3d11.h"
 
 #include <algorithm>
 #include <cmath>
@@ -158,6 +159,12 @@ void CinematicD3D11::Shutdown()
     Release(mOpaque);
     Release(mAdditive);
     mFullscreen.Shutdown();
+    for (int i = 0; i < 3; ++i)
+    {
+        Release(mMaterialSRV[i]);
+        Release(mMaterialTex[i]);
+    }
+    mMaterialsLoaded.clear();
     mSkyVersion = 0;
     mQuality = ~0u;
     mHistoryValid = false;
@@ -265,6 +272,88 @@ void CinematicD3D11::UploadSky(ID3D11DeviceContext* ctx, const SkyProbe& sky)
     mSkyVersion = sky.version;
 }
 
+// One texture array per map kind, so every material is bound at once and draws do
+// not have to be split by texture. All layers are brought to one size and mipmapped
+// here: colour is averaged as stored, which is close enough for these surfaces.
+void CinematicD3D11::LoadMaterials(const CinematicSettings& s)
+{
+    mMaterialsLoaded = s.materialFolder;
+    const uint32_t size = s.quality == RenderQuality::Low ? 512u : 1024u;
+    uint32_t levels = 1;
+    while ((size >> levels) > 0)
+        ++levels;
+
+    ID3D11Device* d = mDevice->Device();
+    TextureManagerD3D11 decoder;
+    decoder.Initialize(d);
+    static const char* const kinds[3] = { "color", "normal", "arm" };
+    const uint32_t layers = (uint32_t)s.materials.size();
+
+    for (int kind = 0; kind < 3; ++kind)
+    {
+        Release(mMaterialSRV[kind]);
+        Release(mMaterialTex[kind]);
+        std::vector<std::vector<uint8_t>> pixels((size_t)layers * levels);
+        std::vector<D3D11_SUBRESOURCE_DATA> init((size_t)layers * levels);
+        for (uint32_t layer = 0; layer < layers; ++layer)
+        {
+            const std::string path = s.materialFolder + "/" + s.materials[layer] + "/" + kinds[kind] + ".jpg";
+            std::vector<uint8_t> image;
+            uint32_t w = 0, h = 0;
+            if (!decoder.LoadWicRgba8(std::wstring(path.begin(), path.end()), image, w, h) || !w || !h)
+            {
+                std::printf("Material map missing: %s\n", path.c_str());
+                return;
+            }
+            std::vector<uint8_t>& top = pixels[(size_t)layer * levels];
+            top.resize((size_t)size * size * 4);
+            const uint32_t step = std::max(w / size, 1u); // box filter for larger sources
+            for (uint32_t y = 0; y < size; ++y)
+                for (uint32_t x = 0; x < size; ++x)
+                {
+                    const uint32_t sx = x * w / size, sy = y * h / size;
+                    uint32_t sum[4] = {};
+                    for (uint32_t j = 0; j < step; ++j)
+                        for (uint32_t i = 0; i < step; ++i)
+                            for (int c = 0; c < 4; ++c)
+                                sum[c] += image[((size_t)std::min(sy + j, h - 1) * w + std::min(sx + i, w - 1)) * 4 + c];
+                    for (int c = 0; c < 4; ++c)
+                        top[((size_t)y * size + x) * 4 + c] = (uint8_t)(sum[c] / (step * step));
+                }
+            for (uint32_t level = 1; level < levels; ++level)
+            {
+                const uint32_t n = size >> level;
+                const std::vector<uint8_t>& from = pixels[(size_t)layer * levels + level - 1];
+                std::vector<uint8_t>& to = pixels[(size_t)layer * levels + level];
+                to.resize((size_t)n * n * 4);
+                for (uint32_t y = 0; y < n; ++y)
+                    for (uint32_t x = 0; x < n; ++x)
+                        for (int c = 0; c < 4; ++c)
+                        {
+                            const size_t a = ((size_t)(y * 2) * n * 2 + x * 2) * 4 + c, b = a + (size_t)n * 8;
+                            to[((size_t)y * n + x) * 4 + c] = (uint8_t)((from[a] + from[a + 4] + from[b] + from[b + 4] + 2) / 4);
+                        }
+            }
+        }
+        for (size_t i = 0; i < pixels.size(); ++i)
+        {
+            init[i].pSysMem = pixels[i].data();
+            init[i].SysMemPitch = (size >> (i % levels)) * 4;
+        }
+        D3D11_TEXTURE2D_DESC td{};
+        td.Width = td.Height = size;
+        td.MipLevels = levels;
+        td.ArraySize = layers;
+        td.Format = kind == 0 ? DXGI_FORMAT_R8G8B8A8_UNORM_SRGB : DXGI_FORMAT_R8G8B8A8_UNORM;
+        td.SampleDesc.Count = 1;
+        td.Usage = D3D11_USAGE_DEFAULT;
+        td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        if (FAILED(d->CreateTexture2D(&td, init.data(), &mMaterialTex[kind])) ||
+            FAILED(d->CreateShaderResourceView(mMaterialTex[kind], nullptr, &mMaterialSRV[kind])))
+            return;
+    }
+}
+
 int CinematicD3D11::VisibleMirror(const CinematicSettings& s, const Mat4x4& viewProj)
 {
     if (!s.reflections)
@@ -327,6 +416,9 @@ void CinematicD3D11::Render(RenderDeviceD3D11& device, const CinematicSettings& 
     if (s.sky && (s.sky->version != mSkyVersion || !mSkyMap.srv))
         UploadSky(ctx, *s.sky);
 
+    if (s.materialFolder != mMaterialsLoaded && !s.materials.empty())
+        LoadMaterials(s);
+
     std::string error;
     ID3D11PixelShader* psSurface = mFullscreen.GetOrCreatePS(device, *mCache, mSurfacePath, "PSMain", {}, &error);
     ID3D11PixelShader* psMirror = mFullscreen.GetOrCreatePS(device, *mCache, mSurfacePath, "PSReflect", {}, &error);
@@ -364,7 +456,7 @@ void CinematicD3D11::Render(RenderDeviceD3D11& device, const CinematicSettings& 
     Set4(f.key, s.keyDirection[0], s.keyDirection[1], s.keyDirection[2], mirror >= 0 ? s.mirrors[mirror].height : -1000.0f);
     Set4(f.keyRgb, s.keyColor[0], s.keyColor[1], s.keyColor[2], s.volumetrics && !low ? s.fogDensity : 0.0f);
     Set4(f.toggles, s.imageBasedLight && mSkyMap.srv ? 1.0f : 0.0f, s.groundBounce ? 1.0f : 0.0f, ao ? 1.0f : 0.0f, mirror >= 0 ? 1.0f : 0.0f);
-    Set4(f.toggles2, s.detailTextures ? 1.0f : 0.0f, (float)s.quality, s.exposure, s.bloom ? s.bloomStrength : 0.0f);
+    Set4(f.toggles2, s.detailTextures && mMaterialSRV[2] ? 1.0f : 0.0f, (float)s.quality, s.exposure, s.bloom ? s.bloomStrength : 0.0f);
     Set4(f.post, s.autoExposure ? 1.0f : 0.0f, s.antiAliasing ? 1.0f : 0.0f, mHistoryValid ? 1.0f : 0.0f, (float)std::min(s.lampCount, CinematicSettings::kMaxLamps));
     std::memcpy(f.cascadeInfo, frame.cascadeInfo, sizeof(f.cascadeInfo));
     if (s.sky)
@@ -410,6 +502,7 @@ void CinematicD3D11::Render(RenderDeviceD3D11& device, const CinematicSettings& 
         const D3D11_VIEWPORT vp{ 0.0f, 0.0f, (float)mMirror.width, (float)mMirror.height, 0.0f, 1.0f };
         bindSurface(vp, mMirrorRaster, device.DSS(), psMirror);
         ctx->PSSetShaderResources(12, 1, &mSkyMap.srv);
+        ctx->PSSetShaderResources(6, 3, mMaterialSRV);
         frame.drawMirrored();
         UnbindPixelResources(ctx);
     }
@@ -437,6 +530,7 @@ void CinematicD3D11::Render(RenderDeviceD3D11& device, const CinematicSettings& 
     bindSurface(full, device.RS(), mDepthEqual, psSurface);
     ID3D11ShaderResourceView* maps[3] = { mMirror.srv, mAo.srv, mSkyMap.srv };
     ctx->PSSetShaderResources(10, 3, maps);
+    ctx->PSSetShaderResources(6, 3, mMaterialSRV);
     frame.drawScene();
     UnbindPixelResources(ctx);
     ctx->OMSetRenderTargets(0, nullptr, nullptr);

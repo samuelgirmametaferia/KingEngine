@@ -81,6 +81,7 @@ private:
     bool Create(ID3D11Device* device, Target& t, uint32_t w, uint32_t h, DXGI_FORMAT format);
     bool CreateDepth(ID3D11Device* device, Target& t, uint32_t w, uint32_t h);
     void UploadSky(ID3D11DeviceContext* ctx, const SkyProbe& sky);
+    void LoadMaterials(const CinematicSettings& settings);
     void Pass(ID3D11DeviceContext* ctx, const char* entry, const Target& out, float z = 0.0f, float w = 0.0f,
               const Target* source = nullptr, bool additive = false);
     void SetPass(ID3D11DeviceContext* ctx, float x, float y, float z, float w);
@@ -105,6 +106,9 @@ private:
     Target mHistory[2], mBloom[kBloomLevels], mLuminance, mAdapted[2];
     Target mSkyMap;
     uint32_t mSkyVersion = 0;
+    ID3D11Texture2D* mMaterialTex[3] = {}; // colour, normal, packed AO/rough/metal
+    ID3D11ShaderResourceView* mMaterialSRV[3] = {};
+    std::string mMaterialsLoaded;
     uint32_t mQuality = ~0u;
 
     Mat4x4 mPreviousViewProj;

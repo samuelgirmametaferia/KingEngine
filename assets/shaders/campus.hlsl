@@ -273,6 +273,12 @@ static float3 WaterNormal(float3 p, float3 n, float fw)
     return Bump(q, r, river > 0.5f ? 1.9f : 4.2f, river > 0.5f ? 0.10f : 0.006f, fw * 0.25f);
 }
 
+#ifdef CAMPUS_CPU
+static float PbrAmount() { return 0.0f; }
+#else
+static float PbrAmount(); // 1 when scanned material maps are in use
+#endif
+
 static Surf MakeSurface(int id, float3 p, float3 n, float3 tint, float rough, float fw, float3 sunDir)
 {
     Surf s;
@@ -302,7 +308,7 @@ static Surf MakeSurface(int id, float3 p, float3 n, float3 tint, float rough, fl
         float du = GridDist(uu + off, length0);
         float joint = id == M_STONE ? max(LineAA(dv, 0.007f, fw), LineAA(du, 0.006f, fw)) : LineAA(dv, 0.004f, fw) * 0.6f;
         float tone = Hash13(float3(col, row, ax > az ? 1.0f : 2.0f));
-        float blockKeep = saturate(1.6f - fw * 1.6f);
+        float blockKeep = saturate(1.6f - fw * 1.6f) * (1.0f - 0.7f * PbrAmount());
         float mott = NoiseAA(p, 0.23f, fw);
         float mid = NoiseAA(p, 1.7f, fw);
         float grain = NoiseAA(p, 23.0f, fw);
@@ -314,9 +320,10 @@ static Surf MakeSurface(int id, float3 p, float3 n, float3 tint, float rough, fl
         s.albedo = lerp(s.albedo, s.albedo * float3(0.60f, 0.59f, 0.57f), stain);
         float soil = saturate(1.0f - (p.y - 0.1f) * 0.8f) * (0.4f + 0.6f * mid);
         s.albedo = s.albedo * (1.0f - soil * 0.35f);
+        joint *= 1.0f - PbrAmount();
         s.albedo = s.albedo * (1.0f - joint * 0.42f);
-        s.normal = Bump(p, n, 9.0f, 0.22f, fw);
-        if (ay < 0.7f && dv < 0.03f)
+        s.normal = Bump(p, n, 9.0f, 0.22f * (1.0f - PbrAmount()), fw);
+        if (ay < 0.7f && dv < 0.03f && PbrAmount() < 0.5f)
         {
             float side = frac(v / course) < 0.5f ? -1.0f : 1.0f;
             s.normal = normalize(s.normal + float3(0.0f, side * 0.35f * saturate(0.012f / max(fw, 0.004f)), 0.0f));
@@ -389,7 +396,7 @@ static Surf MakeSurface(int id, float3 p, float3 n, float3 tint, float rough, fl
         float speck = NoiseAA(p, 38.0f, fw);
         float blot = NoiseAA(p, 0.45f, fw);
         s.albedo = s.albedo * (0.86f + 0.24f * tone + (speck - 0.5f) * 0.55f + (blot - 0.5f) * 0.25f);
-        s.albedo = s.albedo * (1.0f - 0.5f * joint);
+        s.albedo = s.albedo * (1.0f - 0.5f * joint * (1.0f - PbrAmount()));
         s.normal = Bump(p, n, 14.0f, 0.25f, fw);
         s.rough = id == M_PAVER ? 0.86f : 0.78f; // dry stone: no mirror at grazing angles
     }
@@ -568,6 +575,9 @@ static float3 GroundBounce(float3 p, float3 n);
 static float3 SkyColor(float3 d, float3 sunDir);
 static float3 Haze(float3 c, float3 p, float3 cam, float3 sunDir);
 static float PixelAO();
+#ifndef CAMPUS_CPU
+static void PbrApply(int id, float3 p, float3 n, float fw, inout Surf s);
+#endif
 #endif
 
 // shadow: visibility of the key light. refl: reflection radiance, used if hasRefl > 0.
@@ -581,6 +591,9 @@ static float3 ShadeSurface(int id, float3 p, float3 n, float3 tint, float rough,
     float fw = dist * PIXEL_ANGLE / max(abs(dot(n, V)), 0.3f);
     Surf s = MakeSurface(id, p, n, tint, rough, fw, sunDir);
     s.albedo = s.albedo * detail; // scanned texture variation, (1,1,1) when absent
+#ifndef CAMPUS_CPU
+    PbrApply(id, p, n, fw, s);
+#endif
     float3 N = s.normal;
     float screenAo = PixelAO(); // occlusion of ambient light only
     // The analytic and screen space estimates overlap, so take the stronger one
@@ -721,7 +734,9 @@ cbuffer ShadowCB : register(b2)
 };
 
 Texture2DArray<float> gShadowMap : register(t0);
-Texture2D<float4> gDetailMap : register(t5); // optional scanned albedo (PbrMaterial::textures.albedo)
+Texture2DArray<float4> gMatColor : register(t6);  // one layer per material, see
+Texture2DArray<float4> gMatNormal : register(t7); // PbrLayerOf and campus_scene.cpp
+Texture2DArray<float4> gMatArm : register(t8);    // occlusion, roughness, metalness
 SamplerComparisonState gShadowSamplerLinear : register(s1);
 SamplerState gShadowSamplerPoint : register(s3);
 
@@ -1008,19 +1023,61 @@ static float3 SunDirection()
     return normalize(fallback);
 }
 
-// Triplanar sample of a scanned texture divided by its own average, so it adds
-// variation without changing the material's overall colour.
-static float3 DetailTexture(float3 p, float3 n, float metresPerRepeat, float strength)
+// Which layer of the material arrays a surface uses, with the size of one repeat in
+// metres, how far the photographed colour replaces the art directed one, and the
+// strength of the normal map. Negative layer: no maps.
+static float PbrLayerOf(int id, out float repeat, out float colour, out float bump)
 {
+    repeat = 2.0f;
+    colour = 0.5f;
+    bump = 1.0f;
+    if (id == M_STONE || id == M_TRIM) { repeat = 3.1f; colour = 0.4f; bump = 0.6f; return 0.0f; }
+    if (id == M_LAWN) { repeat = 2.6f; colour = 0.18f; bump = 1.0f; return 1.0f; }
+    if (id == M_PAVER) { repeat = 2.6f; colour = 0.55f; bump = 1.0f; return 2.0f; }
+    if (id == M_GRANITE) { repeat = 2.4f; colour = 0.35f; bump = 0.7f; return 3.0f; }
+    if (id == M_ROAD) { repeat = 4.0f; colour = 0.8f; bump = 1.0f; return 4.0f; }
+    if (id == M_BARK) { repeat = 1.1f; colour = 0.8f; bump = 1.6f; return 5.0f; }
+    if (id == M_WOOD) { repeat = 1.3f; colour = 0.45f; bump = 0.7f; return 6.0f; }
+    if (id == M_BRONZE) { repeat = 1.0f; colour = 0.35f; bump = 0.5f; return 7.0f; }
+    if (id == M_ROOF) { repeat = 4.0f; colour = 0.6f; bump = 0.8f; return 8.0f; }
+    return -1.0f;
+}
+
+static float PbrAmount() { return gToggles2.x; }
+
+// Triplanar colour, normal and roughness/occlusion from the material arrays.
+static void PbrApply(int id, float3 p, float3 n, float fw, inout Surf s)
+{
+    float repeat, colour, bump;
+    float layer = PbrLayerOf(id, repeat, colour, bump);
+    if (layer < 0.0f || gToggles2.x < 0.5f) return;
+
     float3 w = n * n;
-    w = w * (w * (1.0f / max(dot(w, float3(1.0f, 1.0f, 1.0f)), 0.001f)));
+    w = w * w;
     w = w * (1.0f / max(w.x + w.y + w.z, 0.001f));
-    float k = 1.0f / metresPerRepeat;
-    float3 c = gDetailMap.Sample(gWrapSampler, float2(p.z, -p.y) * k).rgb * w.x
-             + gDetailMap.Sample(gWrapSampler, float2(p.x, p.z) * k).rgb * w.y
-             + gDetailMap.Sample(gWrapSampler, float2(p.x, -p.y) * k).rgb * w.z;
-    float3 mean = gDetailMap.SampleLevel(gWrapSampler, float2(0.5f, 0.5f), 16.0f).rgb;
-    return lerp(float3(1.0f, 1.0f, 1.0f), c / max(mean, float3(0.02f, 0.02f, 0.02f)), strength);
+    float k = 1.0f / repeat;
+    float3 ux = float3(float2(p.z, -p.y) * k, layer);
+    float3 uy = float3(float2(p.x, p.z) * k, layer);
+    float3 uz = float3(float2(p.x, -p.y) * k, layer);
+
+    float3 c = gMatColor.Sample(gWrapSampler, ux).rgb * w.x + gMatColor.Sample(gWrapSampler, uy).rgb * w.y + gMatColor.Sample(gWrapSampler, uz).rgb * w.z;
+    float3 mean = gMatColor.SampleLevel(gWrapSampler, float3(0.5f, 0.5f, layer), 16.0f).rgb;
+    float3 ratio = c / max(mean, float3(0.02f, 0.02f, 0.02f));
+    // Keep the designed brightness; take hue and variation from the photograph.
+    float level = dot(s.albedo, float3(0.3f, 0.6f, 0.1f)) / max(dot(mean, float3(0.3f, 0.6f, 0.1f)), 0.02f);
+    s.albedo = lerp(s.albedo * lerp(float3(1.0f, 1.0f, 1.0f), float3(1.0f, 1.0f, 1.0f) * dot(ratio, float3(0.3f, 0.6f, 0.1f)), 0.75f), c * level, colour);
+
+    // Surface gradients from each projection; the maps use the OpenGL green-up convention.
+    float2 tx = gMatNormal.Sample(gWrapSampler, ux).xy * 2.0f - 1.0f;
+    float2 ty = gMatNormal.Sample(gWrapSampler, uy).xy * 2.0f - 1.0f;
+    float2 tz = gMatNormal.Sample(gWrapSampler, uz).xy * 2.0f - 1.0f;
+    float3 bend = float3(0.0f, tx.y, tx.x) * w.x + float3(ty.x, 0.0f, -ty.y) * w.y + float3(tz.x, tz.y, 0.0f) * w.z;
+    s.normal = normalize(s.normal + bend * bump);
+
+    float3 arm = gMatArm.Sample(gWrapSampler, ux).rgb * w.x + gMatArm.Sample(gWrapSampler, uy).rgb * w.y + gMatArm.Sample(gWrapSampler, uz).rgb * w.z;
+    float3 armMean = gMatArm.SampleLevel(gWrapSampler, float3(0.5f, 0.5f, layer), 16.0f).rgb;
+    s.ao *= lerp(1.0f, arm.r / max(armMean.r, 0.05f), 0.8f);
+    s.rough = clamp(s.rough * lerp(1.0f, arm.g / max(armMean.g, 0.05f), 0.8f), 0.08f, 1.0f);
 }
 
 static float ScreenOcclusion(float2 pixel, float dist)
@@ -1048,16 +1105,7 @@ float4 PSMain(VSOut i) : SV_TARGET
     float3 N = normalize(i.nrm);
     int id = (int)(i.albedo.a + 0.5f);
     float3 detail = float3(1.0f, 1.0f, 1.0f);
-    if (id >= M_TEXTURED)
-    {
-        id -= M_TEXTURED;
-        if (gToggles2.x > 0.5f)
-        {
-            float repeat = id == M_BARK ? 1.2f : (id == M_LAWN ? 3.2f : (id == M_STONE || id == M_TRIM ? 4.6f : 2.4f));
-            float strength = id == M_STONE || id == M_TRIM ? 0.30f : (id == M_LAWN ? 0.55f : 0.7f);
-            detail = DetailTexture(i.wpos, N, repeat, strength);
-        }
-    }
+    if (id >= M_TEXTURED) id -= M_TEXTURED;
     float3 sunDir = SunDirection();
     float dist = length(gCameraPos - i.wpos);
     float shadow = 1.0f;
