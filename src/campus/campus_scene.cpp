@@ -120,6 +120,8 @@ public:
         mSettings.mirrorSkipIds = (1u << 11) | (1u << 5); // water and grass blades
         
         // KING_CAMPUS_HOUR=21.5 makes captures reproducible.
+        if (const char* wind = std::getenv("KING_CAMPUS_WIND"))
+            mSettings.wind = static_cast<float>(std::atof(wind));
         if (const char* hour = std::getenv("KING_CAMPUS_HOUR"))
             mHours = static_cast<float>(std::atof(hour));
         SetHours(scene, mHours, true);

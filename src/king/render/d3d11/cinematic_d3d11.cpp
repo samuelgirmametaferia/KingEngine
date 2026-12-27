@@ -195,7 +195,7 @@ bool CinematicD3D11::Initialize(RenderDeviceD3D11& device, king::ShaderCache& ca
 
 void CinematicD3D11::Shutdown()
 {
-    for (Target* t : { &mScene, &mDepth, &mMirror, &mMirrorDepth, &mAo, &mAoBlur, &mVolume, &mComposite, &mHistory[0], &mHistory[1],
+    for (Target* t : { &mScene, &mVelocity, &mDepth, &mMirror, &mMirrorDepth, &mAo, &mAoBlur, &mVolume, &mComposite, &mHistory[0], &mHistory[1],
                        &mLuminance, &mAdapted[0], &mAdapted[1], &mSkyMap, &mSunSeen })
         t->Release();
     for (Target& t : mBloom)
@@ -292,7 +292,7 @@ bool CinematicD3D11::EnsureTargets(RenderDeviceD3D11& device, const CinematicSet
     mQuality = (uint32_t)s.quality;
 
     const DXGI_FORMAT hdr = DXGI_FORMAT_R16G16B16A16_FLOAT;
-    bool ok = Create(d, mScene, w, h, hdr) && CreateDepth(d, mDepth, w, h) && Create(d, mMirror, w / mirrorPart, h / mirrorPart, hdr, true) &&
+    bool ok = Create(d, mScene, w, h, hdr) && Create(d, mVelocity, w, h, DXGI_FORMAT_R16G16_FLOAT) && CreateDepth(d, mDepth, w, h) && Create(d, mMirror, w / mirrorPart, h / mirrorPart, hdr, true) &&
               CreateDepth(d, mMirrorDepth, std::max(w / mirrorPart, 1u), std::max(h / mirrorPart, 1u)) && Create(d, mAo, w / 2, h / 2, DXGI_FORMAT_R16G16_FLOAT) &&
               Create(d, mAoBlur, w / 2, h / 2, DXGI_FORMAT_R16G16_FLOAT) && Create(d, mVolume, w / part, h / part, hdr) &&
               Create(d, mComposite, w, h, hdr) && Create(d, mHistory[0], w, h, hdr) && Create(d, mHistory[1], w, h, hdr) &&
@@ -564,6 +564,8 @@ void CinematicD3D11::Render(RenderDeviceD3D11& device, const CinematicSettings& 
     Update(ctx, mFrameCB, f);
 
     ctx->PSSetConstantBuffers(5, 1, &mFrameCB);
+    if (frame.cutout)
+        frame.cutout->BindWind(ctx); // the shadow pass leaves its own clock bound
     ID3D11SamplerState* samplers[2] = { mWrap, mLinear };
     ctx->PSSetSamplers(6, 2, samplers);
     ctx->PSSetSamplers(2, 1, &mPoint);
@@ -638,6 +640,7 @@ void CinematicD3D11::Render(RenderDeviceD3D11& device, const CinematicSettings& 
     // Lighting.
     const float black[4] = {};
     ctx->ClearRenderTargetView(mScene.rtv, black);
+    ctx->ClearRenderTargetView(mVelocity.rtv, black);
     ctx->OMSetRenderTargets(1, &mScene.rtv, mDepth.dsv);
     bindSurface(full, device.RS(), mDepthEqual, psSurface);
     ID3D11ShaderResourceView* maps[3] = { mMirror.srv, mAo.srv, mSkyMap.srv };
@@ -649,7 +652,10 @@ void CinematicD3D11::Render(RenderDeviceD3D11& device, const CinematicSettings& 
     {
         frame.cutout->Bind(ctx, frame.cutout->Vertex(), frame.cutout->Lit());
         ctx->RSSetState(frame.cutout->TwoSided());
+        ID3D11RenderTargetView* targets[2] = { mScene.rtv, mVelocity.rtv };
+        ctx->OMSetRenderTargets(2, targets, mDepth.dsv);
         frame.drawCutouts();
+        ctx->OMSetRenderTargets(1, targets, mDepth.dsv);
         ctx->RSSetState(device.RS());
     }
     // Grass is left out of the prepass: occlusion then comes from the ground under
@@ -683,6 +689,7 @@ void CinematicD3D11::Render(RenderDeviceD3D11& device, const CinematicSettings& 
     {
         ctx->PSSetShaderResources(13, 1, &mDepth.srv);
         ctx->PSSetShaderResources(9, 1, &mHistory[before].srv);
+        ctx->PSSetShaderResources(12, 1, &mVelocity.srv);
         Pass(ctx, "PSTaa", mHistory[now], 0.0f, 0.0f, image);
         image = &mHistory[now];
     }

@@ -6,6 +6,7 @@
 
 #include <d3d11.h>
 
+#include <cstdint>
 #include <string>
 
 namespace king
@@ -32,7 +33,19 @@ public:
 
     // Binds what every pass needs; `pixel` is one of the shaders below.
     void Bind(ID3D11DeviceContext* context, ID3D11VertexShader* vertex, ID3D11PixelShader* pixel) const;
-    void BindShadow(ID3D11DeviceContext* context) const { Bind(context, mVSShadow, mPSShadow); }
+    // Moves the wind clock on; call once a frame, before anything is drawn.
+    void SetWind(ID3D11DeviceContext* context, float seconds, float strength);
+    // The clock the vertex shaders read in the camera and mirror passes.
+    void BindWind(ID3D11DeviceContext* context) const { context->VSSetConstantBuffers(3, 1, &mWind); }
+    // Only the nearest cascade follows the wind, in steps; the wider ones are too
+    // coarse to show it and can then be kept from frame to frame.
+    void BindShadow(ID3D11DeviceContext* context, uint32_t cascade) const
+    {
+        context->VSSetConstantBuffers(3, 1, cascade == 0 ? &mShadowWind : &mStillWind);
+        Bind(context, mVSShadow, mPSShadow);
+    }
+    // Changes when the shadows' wind has moved on.
+    uint32_t WindStep() const { return mWindStep; }
 
     ID3D11VertexShader* Vertex() const { return mVS; }
     ID3D11PixelShader* Depth() const { return mPSDepth; }
@@ -54,6 +67,11 @@ private:
     ID3D11SamplerState* mSampler = nullptr;
     ID3D11ShaderResourceView* mAtlas = nullptr;
     std::string mAtlasPath;
+    ID3D11Buffer* mWind = nullptr;
+    ID3D11Buffer* mShadowWind = nullptr;
+    ID3D11Buffer* mStillWind = nullptr;
+    uint32_t mWindStep = 0;
+    float mSeconds = -1.0f;
 };
 
 } // namespace king::render::d3d11

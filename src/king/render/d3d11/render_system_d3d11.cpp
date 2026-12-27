@@ -188,6 +188,7 @@ static std::string MakeDefinesKey(std::vector<king::ShaderDefine> defines)
 }
 }
 
+
 namespace king::render::d3d11
 {
 
@@ -1825,6 +1826,7 @@ void RenderSystemD3D11::RenderGeometryPass(
         }
         mCutout->SetAtlas(device.Device(), settings.cinematic->cutoutAtlas);
         mShadows->SetCutout(mCutout.get());
+        mCutout->SetWind(device.Context(), settings.cinematic->seconds, settings.cinematic->wind);
     }
 
     ID3D11ShaderResourceView* shadowSrv = nullptr;
@@ -2158,6 +2160,12 @@ void RenderSystemD3D11::RenderGeometryPass(
                 {
                     now.casters = mix(now.casters, &item->mesh, sizeof(item->mesh));
                     now.casters = mix(now.casters, &item->transform, sizeof(item->transform));
+                }
+                // The nearest map follows the leaves as they move.
+                if (c == 0 && mCutout)
+                {
+                    const uint32_t step = mCutout->WindStep();
+                    now.casters = mix(now.casters, &step, sizeof(step));
                 }
                 const bool due = now.view != mShadowDrawn[c].view ||
                                  (now.casters != mShadowDrawn[c].casters && mShadowFrame % (1u << c) == 0);

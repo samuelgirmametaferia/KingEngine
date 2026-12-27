@@ -79,6 +79,7 @@ Texture2D<float4> gInput : register(t14);
 Texture2D<float4> gSecond : register(t15);
 Texture2D<float4> gThird : register(t9);
 Texture2D<float4> gSunSeen : register(t11);
+Texture2D<float2> gMoved : register(t12); // screen motion of wind-blown leaves
 SamplerComparisonState gShadowSampler : register(s1);
 SamplerState gPointSampler : register(s2);
 SamplerState gLinearSampler : register(s7);
@@ -334,6 +335,29 @@ float4 PSComposite(FSOut i) : SV_TARGET
 static float3 Compress(float3 c) { return c / (1.0f + Luminance(c)); }
 static float3 Expand(float3 c) { return c / max(1.0f - Luminance(c), 0.0001f); }
 
+// Catmull-Rom in five bilinear taps. Resampling the history every frame with
+// plain bilinear blurs anything that creeps by less than a pixel.
+static float3 SharpHistory(float2 uv)
+{
+    float2 at = uv * gScreen.xy;
+    float2 centre = floor(at - 0.5f) + 0.5f;
+    float2 f = at - centre;
+    float2 w0 = f * (-0.5f + f * (1.0f - 0.5f * f));
+    float2 w1 = 1.0f + f * f * (-2.5f + 1.5f * f);
+    float2 w2 = f * (0.5f + f * (2.0f - 1.5f * f));
+    float2 w3 = f * f * (-0.5f + 0.5f * f);
+    float2 w12 = w1 + w2;
+    float2 p0 = (centre - 1.0f) * gScreen.zw;
+    float2 p12 = (centre + w2 / w12) * gScreen.zw;
+    float2 p3 = (centre + 2.0f) * gScreen.zw;
+    float4 sum = float4(gThird.SampleLevel(gLinearSampler, float2(p12.x, p0.y), 0.0f).rgb, 1.0f) * (w12.x * w0.y)
+               + float4(gThird.SampleLevel(gLinearSampler, float2(p0.x, p12.y), 0.0f).rgb, 1.0f) * (w0.x * w12.y)
+               + float4(gThird.SampleLevel(gLinearSampler, p12, 0.0f).rgb, 1.0f) * (w12.x * w12.y)
+               + float4(gThird.SampleLevel(gLinearSampler, float2(p3.x, p12.y), 0.0f).rgb, 1.0f) * (w3.x * w12.y)
+               + float4(gThird.SampleLevel(gLinearSampler, float2(p12.x, p3.y), 0.0f).rgb, 1.0f) * (w12.x * w3.y);
+    return max(sum.rgb / sum.a, float3(0.0f, 0.0f, 0.0f));
+}
+
 float4 PSTaa(FSOut i) : SV_TARGET
 {
     float2 texel = gScreen.zw;
@@ -359,16 +383,20 @@ float4 PSTaa(FSOut i) : SV_TARGET
     mean = mean / 9.0f;
     float3 deviation = sqrt(max(square / 9.0f - mean * mean, float3(0.0f, 0.0f, 0.0f)));
 
-    // Only the camera moves, so depth is enough to find where a pixel was.
+    // Depth gives where the camera moved a pixel from; leaves in the wind add their own.
     float3 world = WorldAt(i.uv, min(nearest, 0.99999f));
     float4 now = mul(float4(world, 1.0f), gCurViewProj);
     float4 before = mul(float4(world, 1.0f), gPrevViewProj);
     float2 motion = (now.xy / now.w - before.xy / before.w) * float2(0.5f, -0.5f);
+    float2 leaf = gMoved.SampleLevel(gPointSampler, i.uv, 0.0f);
+    motion += leaf;
     float2 from = i.uv - motion;
     if (before.w <= 0.0f || from.x < 0.0f || from.x > 1.0f || from.y < 0.0f || from.y > 1.0f) return float4(Expand(current), 1.0f);
 
-    float3 history = Compress(gThird.SampleLevel(gLinearSampler, from, 0.0f).rgb);
-    float moving = saturate(length(motion * gScreen.xy) * 0.5f);
+    float stirred = length((abs(leaf) + abs(gMoved.SampleLevel(gPointSampler, i.uv + texel * 2.0f, 0.0f))
+                            + abs(gMoved.SampleLevel(gPointSampler, i.uv - texel * 2.0f, 0.0f))) * gScreen.xy);
+    float moving = saturate(length((motion - leaf) * gScreen.xy) * 0.5f + stirred);
+    float3 history = Compress(stirred > 0.02f ? SharpHistory(from) : gThird.SampleLevel(gLinearSampler, from, 0.0f).rgb);
     // Jitter moves thin detail in and out of the neighbourhood, so a still picture
     // that clamps tightly blinks. Trust history more the less the pixel moves.
     float spread = lerp(5.0f, 1.0f, moving);

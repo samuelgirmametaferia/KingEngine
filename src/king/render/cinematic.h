@@ -76,7 +76,8 @@ struct CinematicSettings
     float starBrightness = 0.0f;
     float siderealTime = 0.0f; // radians, turns the star map
     std::string starMap;       // grey, square root of brightness
-    std::string cutoutAtlas;   // leaf cards, alpha tested (see CutoutD3D11)
+    std::string cutoutAtlas;
+    float wind = 1.0f; // strength of the sway in trees; 0 holds them still   // leaf cards, alpha tested (see CutoutD3D11)
     float seconds = 0.0f;
 
     // Horizontal mirrors in priority order; only one is rendered per frame.

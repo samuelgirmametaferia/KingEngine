@@ -48,7 +48,7 @@ namespace
 
 // Draws one cascade's casters: solid meshes depth only, cutout meshes through their atlas.
 void DrawCasters(ID3D11DeviceContext* dc, const std::vector<ShadowsD3D11::DrawBatch>& batches, ID3D11Buffer* instanceVB, UINT instanceStride,
-                 const CutoutD3D11* cutout, ID3D11VertexShader* solid, ID3D11InputLayout* solidLayout, ID3D11RasterizerState* solidRaster)
+                 const CutoutD3D11* cutout, uint32_t cascade, ID3D11VertexShader* solid, ID3D11InputLayout* solidLayout, ID3D11RasterizerState* solidRaster)
 {
     bool cards = false;
     for (const ShadowsD3D11::DrawBatch& b : batches)
@@ -60,7 +60,7 @@ void DrawCasters(ID3D11DeviceContext* dc, const std::vector<ShadowsD3D11::DrawBa
             cards = b.cardVb != nullptr;
             if (cards)
             {
-                cutout->BindShadow(dc);
+                cutout->BindShadow(dc, cascade);
                 dc->RSSetState(cutout->TwoSided());
             }
             else
@@ -652,7 +652,7 @@ void ShadowsD3D11::Render(
         // Shadow VS reads ShadowCB at b2.
         dc->VSSetConstantBuffers(2, 1, &mShadowCB[c]);
 
-        DrawCasters(dc, batchesPerCascade[c], instanceVB, (UINT)instanceStride, mCutout, mVSShadow, inputLayout,
+        DrawCasters(dc, batchesPerCascade[c], instanceVB, (UINT)instanceStride, mCutout, c, mVSShadow, inputLayout,
                     mTwoSided && mShadowRSTwoSided ? mShadowRSTwoSided : mShadowRS);
 
         ID3D11CommandList* cl = nullptr;
@@ -681,7 +681,7 @@ void ShadowsD3D11::Render(
                 ctx->PSSetShader(nullptr, nullptr, 0);
                 ctx->VSSetConstantBuffers(2, 1, &mShadowCB[c]);
 
-                DrawCasters(ctx, batchesPerCascade[c], instanceVB, (UINT)instanceStride, mCutout, mVSShadow, inputLayout,
+                DrawCasters(ctx, batchesPerCascade[c], instanceVB, (UINT)instanceStride, mCutout, c, mVSShadow, inputLayout,
                             mTwoSided && mShadowRSTwoSided ? mShadowRSTwoSided : mShadowRS);
             }
             else

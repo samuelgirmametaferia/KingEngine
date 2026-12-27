@@ -163,7 +163,15 @@ bool CutoutD3D11::Initialize(ID3D11Device* d, ShaderCache& cache, const std::wst
     sd.MaxAnisotropy = 4;
     sd.MaxLOD = D3D11_FLOAT32_MAX;
     d->CreateSamplerState(&sd, &mSampler);
-    return mVS && mVSShadow && mLayout && mTwoSided && mTwoSidedScissored && mSampler;
+
+    D3D11_BUFFER_DESC bd{};
+    bd.ByteWidth = 16;
+    bd.Usage = D3D11_USAGE_DEFAULT;
+    bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    d->CreateBuffer(&bd, nullptr, &mWind);
+    d->CreateBuffer(&bd, nullptr, &mShadowWind);
+    d->CreateBuffer(&bd, nullptr, &mStillWind);
+    return mVS && mVSShadow && mLayout && mTwoSided && mTwoSidedScissored && mSampler && mWind && mShadowWind && mStillWind;
 }
 
 void CutoutD3D11::Shutdown()
@@ -178,6 +186,9 @@ void CutoutD3D11::Shutdown()
     Release(mTwoSided);
     Release(mTwoSidedScissored);
     Release(mSampler);
+    Release(mWind);
+    Release(mShadowWind);
+    Release(mStillWind);
     Release(mAtlas);
     mAtlasPath.clear();
 }
@@ -224,6 +235,20 @@ void CutoutD3D11::SetAtlas(ID3D11Device* d, const std::string& path)
     if (FAILED(d->CreateTexture2D(&td, init.data(), &texture))) return;
     d->CreateShaderResourceView(texture, nullptr, &mAtlas);
     texture->Release();
+}
+
+void CutoutD3D11::SetWind(ID3D11DeviceContext* ctx, float seconds, float strength)
+{
+    constexpr float kShadowRate = 12.0f;
+    mWindStep = strength > 0.0f ? (uint32_t)(seconds * kShadowRate) : 0u;
+    const float live[4] = { seconds, strength, mSeconds < 0.0f ? seconds : mSeconds, 0.0f };
+    mSeconds = seconds;
+    const float stepped[4] = { (float)mWindStep / kShadowRate, strength, 0.0f, 0.0f };
+    const float still[4] = {};
+    ctx->UpdateSubresource(mWind, 0, nullptr, live, 0, 0);
+    ctx->UpdateSubresource(mShadowWind, 0, nullptr, stepped, 0, 0);
+    ctx->UpdateSubresource(mStillWind, 0, nullptr, still, 0, 0);
+    BindWind(ctx);
 }
 
 void CutoutD3D11::Bind(ID3D11DeviceContext* ctx, ID3D11VertexShader* vertex, ID3D11PixelShader* pixel) const

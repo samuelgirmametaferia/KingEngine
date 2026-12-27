@@ -109,6 +109,7 @@ private:
     ID3D11BlendState* mAdditive = nullptr;
 
     Target mScene, mDepth, mMirror, mMirrorDepth, mAo, mAoBlur, mVolume, mComposite;
+    Target mVelocity; // screen motion of wind-blown leaves
     Target mHistory[2], mBloom[kBloomLevels], mLuminance, mAdapted[2];
     Target mSkyMap, mSunSeen;
     uint32_t mSkyVersion = 0;
