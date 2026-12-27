@@ -2,6 +2,7 @@
 // solid geometry for the near plane to cut into it, passes through a surface, or ends up
 // inside a building. Pushes in eight directions from every reachable spot, then jumps.
 #include "../campus.h"
+#include "../survey_data.h"
 // Only the worker count is needed by the registry.
 #include "../../king/thread_config.h"
 namespace king { const ThreadConfig& GetThreadConfig() { static ThreadConfig c; return c; } }
@@ -83,6 +84,24 @@ void Fail(V p, int material, const char* what)
     if (!f.count++) { f.at = p; f.material = material; f.what = what; }
 }
 
+bool InSurveyedBuilding(float x, float z)
+{
+    if (x > -19.0f && x < 19.0f && z > 69.6f && z < 118.0f) return true; // Building 10 behind the colonnade
+    for (const survey::Building& b : survey::buildings)
+    {
+        if (b.ref[0] == '1' && b.ref[1] == '0') continue;
+        if (b.kind == 2) continue;
+        bool in = false;
+        for (int i = 0, j = b.outline.count - 1; i < b.outline.count; j = i++)
+        {
+            const float ax = b.outline.xz[2 * i], az = b.outline.xz[2 * i + 1], bx = b.outline.xz[2 * j], bz = b.outline.xz[2 * j + 1];
+            if ((az > z) != (bz > z) && x < ax + (z - az) * (bx - ax) / (bz - az)) in = !in;
+        }
+        if (in) return true;
+    }
+    return false;
+}
+
 void Check(const Campus& c, V from, V to)
 {
     ++gChecked;
@@ -94,8 +113,8 @@ void Check(const Campus& c, V from, V to)
             if (Distance(to, t) < gRadius) Fail(to, t.material, "near plane cuts surface");
             else if (Crosses(from, to, t)) Fail(to, t.material, "passed through surface");
         }
-    for (const Campus::Box& b : c.boxes)
-        if (b.y1 - b.y0 > 5.0f && to.x > b.x0 && to.x < b.x1 && to.z > b.z0 && to.z < b.z1 && to.y > b.y0 && to.y < b.y1) Fail(to, -1, "inside a building");
+    (void)c;
+    if (InSurveyedBuilding(to.x, to.z)) Fail(to, -1, "inside a building");
 }
 
 // Looks around from a spot. Seeing the back of a surface first means there is a hole.
@@ -127,7 +146,7 @@ void Look(V eye)
             }
         }
         ++gRays;
-        if (hit < 0 || gTris[hit].material == 10) continue; // hedge leaves are flat cards
+        if (hit < 0 || gTris[hit].material == 10 || gTris[hit].material == 8 || gTris[hit].material == 12) continue; // leaf cards and open tube ends
         const Tri& t = gTris[hit];
         // Front faces wind so that cross(b - a, c - a) points into the surface.
         if (Dot(Cross(t.b - t.a, t.c - t.a), d) < 0) Fail(eye + d * best, 100 + t.material, "sees the back of a surface");

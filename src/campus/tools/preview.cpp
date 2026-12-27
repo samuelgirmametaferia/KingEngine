@@ -77,7 +77,9 @@ struct Inst
 {
     int blas, id;
     float3 pos, tint;
-    float c, s, scale, rough;
+    float c, s;
+    float3 scale;
+    float rough;
     bool shadows;
 };
 
@@ -140,9 +142,10 @@ static bool Trace(float3 o, float3 d, Hit& hit, bool shadow)
         {
             const Inst& in = gInst[gOrder[k]];
             if (shadow && !in.shadows) continue;
-            const float3 rel = (o - in.pos) * (1.0f / in.scale), dir = d * (1.0f / in.scale);
-            const float3 lo(in.c * rel.x - in.s * rel.z, rel.y, in.s * rel.x + in.c * rel.z);
-            const float3 ld(in.c * dir.x - in.s * dir.z, dir.y, in.s * dir.x + in.c * dir.z);
+            const float3 rel = o - in.pos, dir = d;
+            const float3 inv(1.0f / in.scale.x, 1.0f / in.scale.y, 1.0f / in.scale.z);
+            const float3 lo = float3(in.c * rel.x - in.s * rel.z, rel.y, in.s * rel.x + in.c * rel.z) * inv;
+            const float3 ld = float3(in.c * dir.x - in.s * dir.z, dir.y, in.s * dir.x + in.c * dir.z) * inv;
             const Blas& b = gBlas[in.blas];
             const bool stop = Traverse(b.nodes, lo, Inv(ld), hit.t, [&](int ts, int tn) {
                 for (int q = ts; q < ts + tn; ++q)
@@ -188,6 +191,7 @@ static float3 Radiance(float3 o, float3 d, float3 cam, float3 sun, int depth)
     float3 n(0, 0, 0);
     const float w[3] = { 1 - h.u - h.v, h.u, h.v };
     for (int k = 0; k < 3; ++k) n = n + float3(m.vertices[ix[k]].nx, m.vertices[ix[k]].ny, m.vertices[ix[k]].nz) * w[k];
+    n = n * float3(1.0f / in.scale.x, 1.0f / in.scale.y, 1.0f / in.scale.z);
     n = normalize(float3(in.c * n.x + in.s * n.z, n.y, -in.s * n.x + in.c * n.z));
     const float3 p = o + d * h.t;
     float vis = 1.0f;
@@ -258,14 +262,15 @@ int main(int argc, char** argv)
         }
         const float yaw = 2.0f * std::atan2(t.rotation.y, t.rotation.w);
         Inst in{ it->second, (int)(r.material.albedo.w + 0.5f) % M_TEXTURED, { t.position.x, t.position.y, t.position.z },
-                 { r.material.albedo.x, r.material.albedo.y, r.material.albedo.z }, std::cos(yaw), std::sin(yaw), t.scale.x, r.material.roughness, r.castsShadows };
+                 { r.material.albedo.x, r.material.albedo.y, r.material.albedo.z }, std::cos(yaw), std::sin(yaw), { t.scale.x, t.scale.y, t.scale.z }, r.material.roughness, r.castsShadows };
         gInst.push_back(in);
         AABB box;
         const AABB l = gBlas[in.blas].nodes[0].box;
         for (int k = 0; k < 8; ++k)
         {
             const float3 p((k & 1) ? l.hi.x : l.lo.x, (k & 2) ? l.hi.y : l.lo.y, (k & 4) ? l.hi.z : l.lo.z);
-            box.Add(in.pos + float3(in.c * p.x + in.s * p.z, p.y, -in.s * p.x + in.c * p.z) * in.scale);
+            const float3 sp = p * in.scale;
+            box.Add(in.pos + float3(in.c * sp.x + in.s * sp.z, sp.y, -in.s * sp.x + in.c * sp.z));
         }
         boxes.push_back(box);
     }
@@ -275,22 +280,18 @@ int main(int argc, char** argv)
     BuildBvh(gTlas, gOrder, boxes, 0, 0, (int)boxes.size(), 2);
 
     const View views[] = {
-        { "hero_day", { 0, 1.5f, -56 }, { 0, 14.5f, 66 }, 52, 14.8f },
-        { "hero_golden", { -3.0f, 1.4f, -46 }, { 0, 14, 66 }, 52, 16.2f },
-        { "hero_dusk", { 0, 1.5f, -56 }, { 0, 14.5f, 66 }, 52, 18.3f },
-        { "hero_night", { 2.0f, 1.5f, -50 }, { 0, 15, 66 }, 55, 21.5f },
-        { "frieze_l", { -9.0f, 1.7f, 10.0f }, { -9.5f, 20.8f, 66 }, 26, 12.0f },
-        { "frieze_r", { 9.0f, 1.7f, 10.0f }, { 9.5f, 20.8f, 66 }, 26, 12.0f },
-        { "frieze_far", { 0, 1.7f, -56 }, { 0, 14, 66 }, 55, 12.0f },
-        { "portico", { -16, 5.0f, 45 }, { -1, 15, 68 }, 60, 15.0f },
-        { "capital", { -9.5f, 15.0f, 57 }, { -6.3f, 17.6f, 66.4f }, 45, 15.0f },
-        { "court", { -17, 9.0f, -34 }, { 14, 8, 40 }, 62, 9.5f },
-        { "walk", { -14.5f, 1.7f, -30 }, { -22, 3.0f, 10 }, 65, 16.5f },
-        { "aerial", { 62, 55, -52 }, { -5, 10, 55 }, 55, 16.0f },
-        { "south", { 0, 26, 40 }, { 0, 6, -200 }, 60, 17.7f },
-        { "colonnade", { -17.5f, 4.85f, 68.6f }, { 10, 8.5f, 68.0f }, 68, 17.0f },
-        { "grass", { -9.5f, 0.45f, -60 }, { 0, 3.5f, -10 }, 60, 15.8f },
-        { "stata", { 78, 9, 128 }, { 135, 17, 195 }, 55, 16.0f },
+        { "hero_day", { 0, 1.7f, -55 }, { 0, 17, 70 }, 55, 14.8f },
+        { "hero_golden", { -4.0f, 1.7f, -42 }, { 0, 17, 70 }, 55, 16.2f },
+        { "hero_night", { 0, 1.7f, -55 }, { 0, 17, 70 }, 55, 21.5f },
+        { "frieze_far", { 0, 1.7f, -37 }, { 0, 16, 70 }, 50, 12.0f },
+        { "portico", { -14, 1.7f, 45 }, { 4, 13, 70 }, 62, 15.0f },
+        { "steps", { -30, 1.7f, 48 }, { -8, 4, 68 }, 62, 11.0f },
+        { "court", { -40, 1.7f, 30 }, { 20, 8, 20 }, 66, 13.0f },
+        { "corner", { -45, 1.7f, 58 }, { -56, 8, 72 }, 75, 13.0f },
+        { "side", { 92, 1.7f, 10 }, { 60, 10, 50 }, 66, 13.0f },
+        { "aerial", { 90, 120, -110 }, { 0, 10, 70 }, 50, 14.0f },
+        { "plan", { 0, 420, 59 }, { 0, 0, 60 }, 50, 12.0f },
+        { "south", { 0, 30, 60 }, { 0, 4, -300 }, 60, 15.0f },
     };
     std::vector<View> list(std::begin(views), std::end(views));
     std::vector<std::string> names;

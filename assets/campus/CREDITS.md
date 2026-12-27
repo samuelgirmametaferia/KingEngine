@@ -12,3 +12,5 @@ All from Poly Haven, licence CC0 1.0.
 | bronze.jpg | https://polyhaven.com/a/rusty_metal_02 |
 | day.hdr | https://polyhaven.com/a/kloofendal_48d_partly_cloudy_puresky |
 | dusk.hdr | https://polyhaven.com/a/qwantani_dusk_2_puresky |
+
+Map data from OpenStreetMap contributors, ODbL.
