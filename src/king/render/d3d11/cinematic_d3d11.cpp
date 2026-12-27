@@ -514,7 +514,8 @@ void CinematicD3D11::Render(RenderDeviceD3D11& device, const CinematicSettings& 
     std::string error;
     ID3D11PixelShader* psSurface = mFullscreen.GetOrCreatePS(device, *mCache, mSurfacePath, "PSMain", {}, &error);
     ID3D11PixelShader* psMirror = mFullscreen.GetOrCreatePS(device, *mCache, mSurfacePath, "PSReflect", {}, &error);
-    if (!psSurface || !psMirror)
+    ID3D11PixelShader* psGrass = mFullscreen.GetOrCreatePS(device, *mCache, mSurfacePath, "PSGrass", {}, &error);
+    if (!psSurface || !psMirror || !psGrass)
     {
         std::printf("Cinematic: %s\n", error.c_str());
         return;
@@ -656,6 +657,7 @@ void CinematicD3D11::Render(RenderDeviceD3D11& device, const CinematicSettings& 
     if (s.grass && s.grassField && !frame.debugView)
     {
         ctx->OMSetDepthStencilState(device.DSS(), 0);
+        ctx->PSSetShader(psGrass, nullptr, 0);
         mGrass.Draw(ctx, device.Device(), *s.grassField, view.viewProj, view.position, s.seconds, s.quality);
     }
     UnbindPixelResources(ctx);

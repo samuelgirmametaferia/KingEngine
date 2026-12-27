@@ -277,6 +277,29 @@ static float PbrAmount() { return 0.0f; }
 static float PbrAmount(); // 1 when scanned material maps are in use
 #endif
 
+// Turf colour at a point of the lawn: patches, dry spells, clover and mowing stripes.
+static float3 LawnColour(float3 p, float fw)
+{
+    float patch = NoiseAA(p, 0.11f, fw);
+    float mid = NoiseAA(p, 0.9f, fw);
+    float stripe = smoothstep(-0.25f, 0.25f, sin(p.x * 1.4960f)) - 0.5f;
+    float tuft = NoiseAA(p, 3.1f, fw);
+    float3 g = lerp(float3(0.040f, 0.072f, 0.022f), float3(0.088f, 0.122f, 0.036f), patch);
+    g = lerp(g, float3(0.150f, 0.135f, 0.062f), smoothstep(0.52f, 0.86f, mid) * 0.32f); // dry patches
+    g = lerp(g, float3(0.030f, 0.062f, 0.026f), smoothstep(0.55f, 0.80f, NoiseAA(p, 0.37f, fw)) * 0.6f); // clover
+    g = lerp(g, g * float3(1.30f, 1.12f, 0.70f), smoothstep(0.45f, 0.80f, NoiseAA(p, 0.23f, fw)) * 0.7f); // thinner, sun-tired turf
+    g = g * (1.0f + stripe * 0.24f + (tuft - 0.5f) * 0.45f);
+    g = g * 1.4f; // keeps shaded turf readable against the pale stone
+    return g;
+}
+
+// tint: tuft shade, blade shade and how far up the blade this is.
+static float3 BladeColour(float3 g, float3 tint)
+{
+    float3 blade = lerp(g, g * float3(1.35f, 1.18f, 0.72f), tint.x * tint.x);
+    return blade * (0.55f + 0.85f * tint.z) * (0.85f + 0.3f * tint.y);
+}
+
 static Surf MakeSurface(int id, float3 p, float3 n, float3 tint, float rough, float fw, float3 sunDir)
 {
     Surf s;
@@ -359,23 +382,12 @@ static Surf MakeSurface(int id, float3 p, float3 n, float3 tint, float rough, fl
     }
     else if (id == M_LAWN || id == M_BLADE)
     {
-        float patch = NoiseAA(p, 0.11f, fw);
-        float mid = NoiseAA(p, 0.9f, fw);
         float fine = NoiseAA(p, 14.0f, fw);
-        float stripe = smoothstep(-0.25f, 0.25f, sin(p.x * 1.4960f)) - 0.5f;
-        float tuft = NoiseAA(p, 3.1f, fw);
-        float3 g = lerp(float3(0.040f, 0.072f, 0.022f), float3(0.088f, 0.122f, 0.036f), patch);
-        g = lerp(g, float3(0.150f, 0.135f, 0.062f), smoothstep(0.52f, 0.86f, mid) * 0.32f); // dry patches
-        g = lerp(g, float3(0.030f, 0.062f, 0.026f), smoothstep(0.55f, 0.80f, NoiseAA(p, 0.37f, fw)) * 0.6f); // clover
-        g = lerp(g, g * float3(1.30f, 1.12f, 0.70f), smoothstep(0.45f, 0.80f, NoiseAA(p, 0.23f, fw)) * 0.7f); // thinner, sun-tired turf
-        g = g * (1.0f + stripe * 0.24f + (tuft - 0.5f) * 0.45f);
-        g = g * 1.4f; // keeps shaded turf readable against the pale stone
+        float3 g = LawnColour(p, fw);
         if (id == M_BLADE)
         {
-            // tint: tuft shade, blade shade and how far up the blade this is.
             float t = tint.z;
-            float3 blade = lerp(g, g * float3(1.35f, 1.18f, 0.72f), tint.x * tint.x);
-            s.albedo = blade * (0.55f + 0.85f * t) * (0.85f + 0.3f * tint.y);
+            s.albedo = BladeColour(g, tint);
             s.trans = 0.5f;
             s.ao = 0.62f + 0.38f * t;
             s.rough = 0.62f;
@@ -1396,6 +1408,42 @@ float4 PSMain(VSOut i) : SV_TARGET
     float3 c = ShadeSurface(id, i.wpos, N, i.albedo.rgb, i.rm.x, gCameraPos, sunDir, shadow, refl, hasRefl, detail);
     // Blades have no material of their own, so ignore whichever one is bound.
     return float4(c + (id == M_BLADE ? float3(0.0f, 0.0f, 0.0f) : gMatEmissive), 1.0f);
+}
+
+// Grass blades cover much of the screen many times over, so they are lit directly
+// with only what shows on them.
+float4 PSGrass(VSOut i) : SV_TARGET
+{
+    float3 sunDir = SunDirection();
+    float3 toCam = gCameraPos - i.wpos;
+    float dist = length(toCam);
+    float3 V = toCam * (1.0f / max(dist, 0.0001f));
+    float3 N = normalize(i.nrm);
+    float3 L = KeyDir(sunDir);
+    float3 key = KeyColor(sunDir);
+    float lamps = LampsOn(sunDir);
+    gThinSurface = 1.0f;
+    float shadow = lerp(ShadowVisibility(i.wpos, N, L), 1.0f, 0.7f * lamps);
+    if (gCascadeSplitsNdc.w > 0.5f) return float4(shadow.xxx * 0.8f + 0.1f, 1.0f);
+
+    float t = i.albedo.z;
+    float3 albedo = BladeColour(LawnColour(i.wpos, dist * PIXEL_ANGLE * 3.0f), i.albedo.rgb);
+    float ao = (0.62f + 0.38f * t) * min(1.0f, lerp(1.0f, ScreenOcclusion(i.pos.xy, dist), 0.9f));
+    // Skylight, ground bounce and what passes through the blade.
+    float3 c = albedo * (AmbientLight(N, sunDir) + GroundBounce(i.wpos, N)) * (ao * 1.35f);
+
+    float ndl = saturate(dot(N, L));
+    float back = saturate(-dot(V, L) * 0.5f + 0.5f);
+    back = back * back;
+    float wrap = saturate(-dot(N, L) * 0.6f + 0.4f);
+    float gloss = saturate(dot(N, normalize(L + V)));
+    gloss = gloss * gloss;
+    gloss = gloss * gloss;
+    gloss = gloss * gloss;
+    c += (albedo + float3(0.025f, 0.025f, 0.025f) * gloss) * key * (ndl * shadow);
+    c += albedo * float3(0.625f, 0.625f, 0.3f) * key * ((0.55f * back * back + 0.22f * wrap) * (0.35f + 0.65f * shadow));
+    if (lamps > 0.0f) c += albedo * NightLights(i.wpos, N, sunDir) * ao;
+    return float4(c, 1.0f); // blades end well short of where haze starts
 }
 
 // The mirrored view: same materials, one shadow tap, nothing below the water plane.
