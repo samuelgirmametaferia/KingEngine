@@ -173,7 +173,7 @@ void CinematicD3D11::Shutdown()
     mDevice = nullptr;
 }
 
-bool CinematicD3D11::Create(ID3D11Device* device, Target& t, uint32_t w, uint32_t h, DXGI_FORMAT format)
+bool CinematicD3D11::Create(ID3D11Device* device, Target& t, uint32_t w, uint32_t h, DXGI_FORMAT format, bool mips)
 {
     w = std::max(w, 1u);
     h = std::max(h, 1u);
@@ -183,12 +183,13 @@ bool CinematicD3D11::Create(ID3D11Device* device, Target& t, uint32_t w, uint32_
     D3D11_TEXTURE2D_DESC td{};
     td.Width = w;
     td.Height = h;
-    td.MipLevels = 1;
+    td.MipLevels = mips ? 0 : 1;
     td.ArraySize = 1;
     td.Format = format;
     td.SampleDesc.Count = 1;
     td.Usage = D3D11_USAGE_DEFAULT;
     td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+    td.MiscFlags = mips ? D3D11_RESOURCE_MISC_GENERATE_MIPS : 0;
     if (FAILED(device->CreateTexture2D(&td, nullptr, &t.texture)) || FAILED(device->CreateRenderTargetView(t.texture, nullptr, &t.rtv)) ||
         FAILED(device->CreateShaderResourceView(t.texture, nullptr, &t.srv)))
         return false;
@@ -231,14 +232,16 @@ bool CinematicD3D11::EnsureTargets(RenderDeviceD3D11& device, const CinematicSet
     ID3D11Device* d = device.Device();
     const uint32_t w = device.BackBufferWidth(), h = device.BackBufferHeight();
     const bool low = s.quality == RenderQuality::Low;
-    const uint32_t part = low ? 4u : 2u; // mirror and volumetric resolution divisor
+    const uint32_t part = low ? 4u : 2u; // volumetric resolution divisor
+    // A half size mirror crawls as the camera moves, so it is full size except on Low.
+    const uint32_t mirrorPart = low ? 2u : 1u;
     if (mScene.width != w || mScene.height != h || mQuality != (uint32_t)s.quality)
         mHistoryValid = false;
     mQuality = (uint32_t)s.quality;
 
     const DXGI_FORMAT hdr = DXGI_FORMAT_R16G16B16A16_FLOAT;
-    bool ok = Create(d, mScene, w, h, hdr) && CreateDepth(d, mDepth, w, h) && Create(d, mMirror, w / part, h / part, hdr) &&
-              CreateDepth(d, mMirrorDepth, std::max(w / part, 1u), std::max(h / part, 1u)) && Create(d, mAo, w / 2, h / 2, DXGI_FORMAT_R16G16_FLOAT) &&
+    bool ok = Create(d, mScene, w, h, hdr) && CreateDepth(d, mDepth, w, h) && Create(d, mMirror, w / mirrorPart, h / mirrorPart, hdr, true) &&
+              CreateDepth(d, mMirrorDepth, std::max(w / mirrorPart, 1u), std::max(h / mirrorPart, 1u)) && Create(d, mAo, w / 2, h / 2, DXGI_FORMAT_R16G16_FLOAT) &&
               Create(d, mAoBlur, w / 2, h / 2, DXGI_FORMAT_R16G16_FLOAT) && Create(d, mVolume, w / part, h / part, hdr) &&
               Create(d, mComposite, w, h, hdr) && Create(d, mHistory[0], w, h, hdr) && Create(d, mHistory[1], w, h, hdr) &&
               Create(d, mLuminance, 64, 36, DXGI_FORMAT_R16_FLOAT) && Create(d, mAdapted[0], 1, 1, DXGI_FORMAT_R16_FLOAT) &&
@@ -507,7 +510,10 @@ void CinematicD3D11::Render(RenderDeviceD3D11& device, const CinematicSettings& 
         ctx->PSSetShaderResources(12, 1, &mSkyMap.srv);
         ctx->PSSetShaderResources(6, 3, mMaterialSRV);
         frame.drawMirrored();
+        ctx->OMSetRenderTargets(0, nullptr, nullptr);
         UnbindPixelResources(ctx);
+        // The water reads blurrier levels the further and rougher it is.
+        ctx->GenerateMips(mMirror.srv);
     }
 
     // Depth prepass: feeds occlusion and means every pixel is shaded once.

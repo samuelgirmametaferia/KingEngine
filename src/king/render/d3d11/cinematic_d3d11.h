@@ -79,7 +79,7 @@ private:
     static constexpr int kBloomLevels = 6;
 
     bool EnsureTargets(RenderDeviceD3D11& device, const CinematicSettings& settings);
-    bool Create(ID3D11Device* device, Target& t, uint32_t w, uint32_t h, DXGI_FORMAT format);
+    bool Create(ID3D11Device* device, Target& t, uint32_t w, uint32_t h, DXGI_FORMAT format, bool mips = false);
     bool CreateDepth(ID3D11Device* device, Target& t, uint32_t w, uint32_t h);
     void UploadSky(ID3D11DeviceContext* ctx, const SkyProbe& sky);
     void LoadMaterials(const CinematicSettings& settings);

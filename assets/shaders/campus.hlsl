@@ -1218,10 +1218,17 @@ float4 PSMain(VSOut i) : SV_TARGET
         float2 uv = i.pos.xy * gScreen.zw;
         // Ripples bend the mirrored ray; the offset shrinks with distance on screen.
         uv += float2(wn.x, wn.z) * (1.6f / (dist + 9.0f));
-        float2 blur = float2(0.0f, gScreen.w * 1.6f);
-        refl = gReflectionMap.SampleLevel(gClampSampler, uv, 0.0f).rgb * 0.5f
-             + gReflectionMap.SampleLevel(gClampSampler, uv + blur, 0.0f).rgb * 0.25f
-             + gReflectionMap.SampleLevel(gClampSampler, uv - blur, 0.0f).rgb * 0.25f;
+        // Ripples smear a reflection downwards, and more the flatter the water is seen.
+        // Reading a blurred level under them keeps bright windows from crawling.
+        float river = i.wpos.y < -0.5f ? 1.0f : 0.0f;
+        float grazing = saturate(1.0f - abs(gCameraPos.y - i.wpos.y) / dist * 4.0f);
+        float lod = 0.7f + river * 1.2f + grazing * 0.8f + saturate(dist / 120.0f);
+        float2 smear = float2(0.0f, gScreen.w * (1.5f + river * 3.0f + grazing * 2.0f));
+        for (int k = -2; k <= 2; ++k)
+        {
+            float3 tap = gReflectionMap.SampleLevel(gClampSampler, uv + smear * (float)k, lod).rgb;
+            refl += min(tap, float3(9.0f, 9.0f, 9.0f)) * (k == 0 ? 0.30f : abs(k) == 1 ? 0.23f : 0.12f);
+        }
         hasRefl = 1.0f;
     }
 
