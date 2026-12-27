@@ -106,6 +106,8 @@ struct Campus
     // jumps when grounded. Returns true while standing on something.
     bool Move(Float3& position, Float3 velocity, float dt);
 
+    float jumpSpeed = 3.3f; // pass as velocity.y; rises about 0.55 m
+
     CameraKey SampleCamera(float seconds) const;
     float FlythroughSeconds() const { return flythrough.empty() ? 0.0f : flythrough.back().time; }
 

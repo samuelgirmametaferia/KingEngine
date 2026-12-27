@@ -566,7 +566,10 @@ void BuildingTen(Builder& b, const Facades& f)
         b.Static(kTrim, 0, 68).Box({ 4.2f * (float)k - 0.45f, base + 15.25f, 67.5f }, { 4.2f * (float)k + 0.45f, base + 15.6f, wallZ }, 1 | 2 | 8 | 32);
     // Antae closing the portico.
     for (int s = -1; s <= 1; s += 2)
+    {
+        b.Solid((float)s * 20.4f - 0.6f, 66.9f, (float)s * 20.4f + 0.6f, wallZ, base, base + 15.7f);
         b.Static(kStone, 20.0f * (float)s, 69).Box({ (float)s * 20.4f - 0.55f, base, 67.0f }, { (float)s * 20.4f + 0.55f, base + 15.7f, wallZ }, 1 | 2 | 32);
+    }
 
     // Entablature around the portico: architrave fasciae, frieze, cornice with dentils.
     const float y = base + 15.6f, front = 65.45f;
@@ -718,7 +721,7 @@ void Wings(Builder& b, const Facades& f)
         b.Static(kStone, (float)s * 48, 60).Box({ x0, 0, 17.2f }, { x1, 20.6f, 100.0f }, 16 | outerFace);
         sx(50.8f, 71.4f, x0, x1);
         b.Static(kRoof, (float)s * 60, -23).Box({ x0, 20.0f, -62.6f }, { x1, 20.4f, 17.2f }, 4);
-        b.Static(kStone, (float)s * 60, -23).Box({ x0, 0, -62.6f }, { x1, 20.6f, 17.2f }, outerFace);
+        b.Static(kStone, (float)s * 60, -23).Box({ x0, 0, -62.6f }, { x1, 20.6f, 17.2f }, 32 | outerFace);
         sx(37.8f, 72.0f, x0, x1);
         b.Solid(x0, 16.8f, x1, 102.0f, 0, 21);
         sx(50.4f, 72.0f, x0, x1);
@@ -863,7 +866,7 @@ void Planting(Builder& b)
         const float yaw = r.R(0, 6.28f);
         b.Instances(tree.wood, bark, { x, 0, z }, yaw, scale);
         b.Instances(tree.leaves, leaf[(int)(r.F() * 2.999f)], { x, 0, z }, yaw, scale);
-        if (std::fabs(x) < 100 && z > -80) b.Post(x, z, 0.45f * scale, 0, 4);
+        if (std::fabs(x) < 101 && z > -102) b.Post(x, z, 0.45f * scale, 0, 4);
     };
     for (int s = -1; s <= 1; s += 2)
     {
@@ -1008,6 +1011,7 @@ void Distance(Builder& b)
     Rng r{ 99u };
     auto box = [&](const Look& look, float x, float z, float w, float d, float h) {
         b.Static(look, 0, z < -200 ? -500.0f : 250.0f).Box({ x - w * 0.5f, 0, z - d * 0.5f }, { x + w * 0.5f, h, z + d * 0.5f }, 63 & ~8);
+        if (std::fabs(x) - w * 0.5f < 101 && std::fabs(z) - d * 0.5f < 103) b.Solid(x - w * 0.5f, z - d * 0.5f, x + w * 0.5f, z + d * 0.5f, 0, h);
     };
     const Look sky1{ M_SKYLINE, { 0.11f, 0.14f, 0.18f }, 0.5f }, sky2{ M_SKYLINE, { 0.20f, 0.15f, 0.12f }, 0.5f }, sky3{ M_SKYLINE, { 0.24f, 0.23f, 0.22f }, 0.5f };
     const Look* sky[3] = { &sky1, &sky2, &sky3 };
