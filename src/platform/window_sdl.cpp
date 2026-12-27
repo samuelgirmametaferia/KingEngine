@@ -7,6 +7,8 @@
 
 #include <cstdio>
 #include <deque>
+#include <mutex>
+#include <string>
 
 namespace king
 {
@@ -267,6 +269,48 @@ void SwapGLBuffers(HWND window, unsigned syncInterval)
 void DrawableSize(HWND window, int* width, int* height)
 {
     SDL_GetWindowSizeInPixels(Native(window), width, height);
+}
+
+float PixelDensity(HWND window)
+{
+    const float density = SDL_GetWindowPixelDensity(Native(window));
+    return density > 0.0f ? density : 1.0f;
+}
+
+namespace
+{
+std::mutex gChosenMutex;
+std::string gChosen; // the dialog may answer on another thread
+
+void SDLCALL OnChosen(void*, const char* const* files, int)
+{
+    if (files && files[0])
+    {
+        std::lock_guard<std::mutex> lock(gChosenMutex);
+        gChosen = files[0];
+    }
+}
+} // namespace
+
+void ShowOpenFile(HWND window, const char* description, const char* extension)
+{
+    // SDL keeps the pointer until the dialog answers.
+    static std::string name, pattern;
+    static SDL_DialogFileFilter filter;
+    name = description;
+    pattern = extension;
+    filter = { name.c_str(), pattern.c_str() };
+    SDL_ShowOpenFileDialog(OnChosen, nullptr, Native(window), &filter, 1, nullptr, false);
+}
+
+bool TakeChosenFile(std::string& path)
+{
+    std::lock_guard<std::mutex> lock(gChosenMutex);
+    if (gChosen.empty())
+        return false;
+    path = gChosen;
+    gChosen.clear();
+    return true;
 }
 
 } // namespace platform

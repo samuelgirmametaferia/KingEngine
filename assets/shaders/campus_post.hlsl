@@ -18,6 +18,7 @@ cbuffer FrameCB : register(b5)
     float4 gToggles;  // x image based light, y ground bounce, z ambient occlusion, w planar reflection
     float4 gToggles2; // x detail textures, y quality, z exposure, w bloom strength
     float4 gPost;     // x auto exposure, y temporal AA, z history valid, w lamp count
+    float4 gCascadeInfo; // texel size in metres per cascade, w depth range
     float4 gSH[9];
     float4 gLampPos[24];
     float4 gLampRgb[24];
@@ -76,7 +77,7 @@ Texture2DArray<float> gShadowMap : register(t0);
 Texture2D<float4> gDepthMap : register(t13);
 Texture2D<float4> gInput : register(t14);
 Texture2D<float4> gSecond : register(t15);
-Texture2D<float4> gThird : register(t16);
+Texture2D<float4> gThird : register(t9);
 SamplerComparisonState gShadowSampler : register(s1);
 SamplerState gPointSampler : register(s2);
 SamplerState gLinearSampler : register(s7);
@@ -385,11 +386,13 @@ static float3 Filmic(float3 c)
 
 float4 PSFinal(FSOut i) : SV_TARGET
 {
+    if (gPass.w > 0.5f) return float4(gInput.SampleLevel(gPointSampler, i.uv, 0.0f).rgb, 1.0f); // debug views
+
     float exposure = gToggles2.z;
     if (gPost.x > 0.5f)
     {
         float average = exp(gThird.SampleLevel(gPointSampler, float2(0.5f, 0.5f), 0.0f).r);
-        exposure *= clamp(pow(gPass.z / max(average, 0.001f), 0.55f), 0.72f, 1.45f);
+        exposure *= clamp(pow(gPass.z / max(average, 0.001f), 0.6f), 0.72f, 1.9f);
     }
     float3 bloom = float3(0.0f, 0.0f, 0.0f);
     if (gToggles2.w > 0.0f) bloom = gSecond.SampleLevel(gLinearSampler, i.uv, 0.0f).rgb * gToggles2.w;

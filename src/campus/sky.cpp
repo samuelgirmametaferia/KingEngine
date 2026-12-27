@@ -144,17 +144,17 @@ void SkyBaker::Bake(float hours, SkyProbe& out) const
         {
             // The roughest level is a wide lobe over the sky, not just a small copy.
             std::vector<float3> dirs(level.size());
-            for (int j = 0; j < lh * 2; ++j)
-                for (int i = 0; i < lw * 2; ++i)
+            for (int j = 0; j < lh; ++j)
+                for (int i = 0; i < lw; ++i)
                 {
-                    const float theta = (j + 0.5f) / (lh * 2) * kPi, phi = ((i + 0.5f) / (lw * 2) - 0.5f) * 2.0f * kPi;
-                    dirs[(size_t)j * lw * 2 + i] = float3(std::sin(theta) * std::sin(phi), std::cos(theta), -std::sin(theta) * std::cos(phi));
+                    const float theta = (j + 0.5f) / lh * kPi, phi = ((i + 0.5f) / lw - 0.5f) * 2.0f * kPi;
+                    dirs[(size_t)j * lw + i] = float3(std::sin(theta) * std::sin(phi), std::cos(theta), -std::sin(theta) * std::cos(phi));
                 }
             std::vector<float3> blurred((size_t)lw * lh);
             for (int j = 0; j < lh; ++j)
                 for (int i = 0; i < lw; ++i)
                 {
-                    const float3 d = dirs[(size_t)(j * 2) * lw * 2 + i * 2];
+                    const float3 d = dirs[(size_t)j * lw + i];
                     float3 sum(0, 0, 0);
                     float total = 0.0f;
                     for (size_t k = 0; k < level.size(); ++k)

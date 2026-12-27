@@ -391,9 +391,7 @@ static Surf MakeSurface(int id, float3 p, float3 n, float3 tint, float rough, fl
         s.albedo = s.albedo * (0.86f + 0.24f * tone + (speck - 0.5f) * 0.55f + (blot - 0.5f) * 0.25f);
         s.albedo = s.albedo * (1.0f - 0.5f * joint);
         s.normal = Bump(p, n, 14.0f, 0.25f, fw);
-        float wet = smoothstep(0.58f, 0.80f, NoiseAA(p, 0.17f, fw));
-        s.rough = id == M_PAVER ? 0.65f - 0.45f * wet : 0.7f;
-        if (id == M_PAVER) s.albedo = s.albedo * (1.0f - 0.3f * wet);
+        s.rough = id == M_PAVER ? 0.86f : 0.78f; // dry stone: no mirror at grazing angles
     }
     else if (id == M_BARK)
     {
@@ -584,8 +582,10 @@ static float3 ShadeSurface(int id, float3 p, float3 n, float3 tint, float rough,
     Surf s = MakeSurface(id, p, n, tint, rough, fw, sunDir);
     s.albedo = s.albedo * detail; // scanned texture variation, (1,1,1) when absent
     float3 N = s.normal;
-    float ao = s.ao * ContactAO(p, n);
     float screenAo = PixelAO(); // occlusion of ambient light only
+    // The analytic and screen space estimates overlap, so take the stronger one
+    // rather than multiplying them into black corners.
+    float ao = s.ao * min(lerp(1.0f, ContactAO(p, n), 0.75f), lerp(1.0f, screenAo, 0.9f));
     float3 L = KeyDir(sunDir);
     float3 key = KeyColor(sunDir);
     float ndl = saturate(dot(N, L));
@@ -594,7 +594,9 @@ static float3 ShadeSurface(int id, float3 p, float3 n, float3 tint, float rough,
     float3 F0 = lerp(float3(0.04f, 0.04f, 0.04f), s.albedo, s.metal);
 
     float3 amb = AmbientLight(N, sunDir);
-    float3 color = diff * (amb + GroundBounce(p, N)) * (ao * screenAo);
+    float3 bounced = amb + GroundBounce(p, N);
+    float3 color = diff * bounced * ao;
+    color = color + diff * bounced * (s.trans * 0.7f); // leaves and blades also pass on skylight
 
     float3 H = normalize(L + V);
     float ndh = saturate(dot(N, H));
@@ -633,10 +635,10 @@ static float3 ShadeSurface(int id, float3 p, float3 n, float3 tint, float rough,
         }
         if (id == M_WATER) Fe = float3(0.10f, 0.11f, 0.12f) + float3(0.85f, 0.85f, 0.85f) * pow(1.0f - ndv, 3.0f);
         float strength = id == M_GLASS || id == M_WATER ? 1.0f : gloss;
-        color = color * (float3(1.0f, 1.0f, 1.0f) - Fe * strength) + env * Fe * (strength * (id == M_WATER ? 1.0f : ao * screenAo));
+        color = color * (float3(1.0f, 1.0f, 1.0f) - Fe * strength) + env * Fe * (strength * (id == M_WATER ? 1.0f : ao));
     }
 
-    color = color + diff * NightLights(p, N, sunDir) * (ao * lerp(1.0f, screenAo, 0.5f)) + s.emissive;
+    color = color + diff * NightLights(p, N, sunDir) * lerp(1.0f, ao, 0.7f) + s.emissive;
     return Haze(color, p, cam, sunDir);
 }
 
@@ -721,6 +723,7 @@ cbuffer ShadowCB : register(b2)
 Texture2DArray<float> gShadowMap : register(t0);
 Texture2D<float4> gDetailMap : register(t5); // optional scanned albedo (PbrMaterial::textures.albedo)
 SamplerComparisonState gShadowSamplerLinear : register(s1);
+SamplerState gShadowSamplerPoint : register(s3);
 
 // Shared with campus_post.hlsl and CinematicD3D11::FrameData.
 cbuffer FrameCB : register(b5)
@@ -737,6 +740,7 @@ cbuffer FrameCB : register(b5)
     float4 gToggles;  // x image based light, y ground bounce, z ambient occlusion, w planar reflection
     float4 gToggles2; // x detail textures, y quality, z exposure, w bloom strength
     float4 gPost;     // x auto exposure, y temporal AA, z history valid, w lamp count
+    float4 gCascadeInfo; // texel size in metres per cascade, w depth range
     float4 gSH[9];
     float4 gLampPos[24];
     float4 gLampRgb[24];
@@ -792,7 +796,9 @@ static float3 AmbientLight(float3 n, float3 sunDir)
     float3 c = gSH[0].rgb * 0.282095f + gSH[1].rgb * (0.488603f * n.y) + gSH[2].rgb * (0.488603f * n.z) + gSH[3].rgb * (0.488603f * n.x)
              + gSH[4].rgb * (1.092548f * n.x * n.y) + gSH[5].rgb * (1.092548f * n.y * n.z) + gSH[6].rgb * (0.315392f * (3.0f * n.z * n.z - 1.0f))
              + gSH[7].rgb * (1.092548f * n.x * n.z) + gSH[8].rgb * (0.546274f * (n.x * n.x - n.y * n.y));
-    return max(c, float3(0.0f, 0.0f, 0.0f)) + float3(0.010f, 0.013f, 0.022f) * NightFactor(sunDir);
+    // Lifted: a single bounce and a clear sky alone leave shaded walls far darker
+    // than the eye sees them.
+    return max(c, float3(0.0f, 0.0f, 0.0f)) * 1.45f + float3(0.016f, 0.020f, 0.032f) * NightFactor(sunDir);
 }
 
 static float3 Reflection(float3 r, float3 sunDir, float rough)
@@ -831,15 +837,18 @@ static float ShadowCoarse(float3 p)
 static float3 GroundBounce(float3 p, float3 n)
 {
     if (gToggles.y < 0.5f) return float3(0.0f, 0.0f, 0.0f);
+    float3 up = max(gSH[0].rgb * 0.282095f + gSH[1].rgb * 0.488603f, float3(0.0f, 0.0f, 0.0f));
+    // Light handed around by the surrounding stone walls: a warm, nearly even fill
+    // that follows the sun.
+    float3 around = (gKeyRgb.rgb * (0.045f + 0.075f * saturate(gKey.y)) + up * 0.22f) * float3(1.0f, 0.93f, 0.83f);
     float down = 0.5f - 0.5f * n.y;
-    if (down <= 0.01f) return float3(0.0f, 0.0f, 0.0f);
+    if (down <= 0.01f) return around;
     float ax = abs(p.x);
     float paved = max(smoothstep(11.0f, 13.0f, ax) * (1.0f - smoothstep(19.0f, 21.0f, ax)), smoothstep(43.0f, 47.0f, p.z));
     float3 albedo = lerp(float3(0.085f, 0.130f, 0.040f), float3(0.34f, 0.28f, 0.21f), paved);
     float3 q = float3(p.x + n.x * 3.0f, 0.15f, p.z + n.z * 3.0f);
-    float3 up = gSH[0].rgb * 0.282095f + gSH[1].rgb * 0.488603f;
-    float3 irradiance = gKeyRgb.rgb * (saturate(gKey.y) * ShadowCoarse(q)) + max(up, float3(0.0f, 0.0f, 0.0f));
-    return albedo * irradiance * (down * 1.7f * exp(-max(p.y, 0.0f) * 0.05f));
+    float3 irradiance = gKeyRgb.rgb * (saturate(gKey.y) * ShadowCoarse(q)) + up;
+    return around + albedo * irradiance * (down * 1.7f * exp(-max(p.y, 0.0f) * 0.05f));
 }
 
 static float3 Haze(float3 c, float3 p, float3 cam, float3 sunDir)
@@ -916,25 +925,72 @@ float4 VSShadowMain(VSIn v) : SV_POSITION
     return mul(WorldPos(v), gShadowViewProj);
 }
 
-static float ShadowVisibility(float3 wpos, float3 N, float3 L)
+// Percentage closer soft shadows: find how far away the casters are, then filter
+// over a penumbra that widens with that distance. The tap pattern is fixed, so the
+// result does not crawl or flicker from frame to frame.
+static float2 Vogel(int i, int count)
 {
-    if (gShadowStrength <= 0.0f || gCascadeCount == 0u) return 1.0f;
-    float4 clip = mul(float4(wpos, 1.0f), gViewProj);
-    float z = clip.z / max(clip.w, 0.000001f);
-    int c = 0;
-    if (gCascadeCount > 1u && z > gCascadeSplitsNdc.x) c = 1;
-    if (gCascadeCount > 2u && z > gCascadeSplitsNdc.y) c = 2;
-    float3 p = wpos + N * (0.02f + 0.03f * (float)c);
+    float r = sqrt(((float)i + 0.5f) / (float)count);
+    float a = (float)i * 2.399963f;
+    return float2(cos(a), sin(a)) * r;
+}
+
+static float SoftShadow(float3 wpos, float3 N, float3 L, int c)
+{
+    float texel = gCascadeInfo[c];
+    float slope = 1.0f - saturate(dot(N, L));
+    float3 p = wpos + N * (0.015f + texel * (0.8f + 1.6f * slope));
     float4 lp = mul(float4(p, 1.0f), gLightViewProj[c]);
     float3 ndc = lp.xyz / max(lp.w, 0.000001f);
     float2 uv = ndc.xy * float2(0.5f, -0.5f) + float2(0.5f, 0.5f);
-    if (uv.x < 0.0f || uv.x > 1.0f || uv.y < 0.0f || uv.y > 1.0f || ndc.z < 0.0f || ndc.z > 1.0f) return 1.0f;
-    float depth = ndc.z - gShadowBias * (1.0f + 2.0f * (1.0f - saturate(dot(N, L))));
+    float depth = ndc.z - (0.02f + texel * (0.6f + 1.5f * slope)) / gCascadeInfo.w;
+    float uvPerMetre = gShadowTexelSize.x / texel;
+
+    float blockers = 0.0f;
+    float count = 0.0f;
+    for (int s = 0; s < 8; ++s)
+    {
+        float d = gShadowMap.SampleLevel(gShadowSamplerPoint, float3(uv + Vogel(s, 8) * (0.55f * uvPerMetre), (float)c), 0.0f).r;
+        if (d < depth)
+        {
+            blockers += d;
+            count += 1.0f;
+        }
+    }
+    // The sun is half a degree wide; a slightly wider one reads softer and calmer.
+    float penumbra = count > 0.0f ? (ndc.z - blockers / count) * gCascadeInfo.w * 0.022f : 0.0f;
+    float radius = clamp(penumbra, max(texel * 1.4f, 0.035f), 0.75f) * uvPerMetre;
     float sum = 0.0f;
-    for (int y = -1; y <= 1; ++y)
-        for (int x = -1; x <= 1; ++x)
-            sum += gShadowMap.SampleCmpLevelZero(gShadowSamplerLinear, float3(uv + float2((float)x, (float)y) * gShadowTexelSize * 1.25f, (float)c), depth);
-    return lerp(1.0f, sum / 9.0f, saturate(gShadowStrength));
+    for (int s = 0; s < 16; ++s)
+        sum += gShadowMap.SampleCmpLevelZero(gShadowSamplerLinear, float3(uv + Vogel(s, 16) * radius, (float)c), depth);
+    return sum / 16.0f;
+}
+
+// How far inside a cascade a point is, as a fraction of its width.
+static float CascadeMargin(float3 p, int c)
+{
+    float4 lp = mul(float4(p, 1.0f), gLightViewProj[c]);
+    float3 ndc = lp.xyz / max(lp.w, 0.000001f);
+    float2 uv = ndc.xy * float2(0.5f, -0.5f) + float2(0.5f, 0.5f);
+    if (ndc.z < 0.0f || ndc.z > 1.0f) return -1.0f;
+    return min(min(uv.x, 1.0f - uv.x), min(uv.y, 1.0f - uv.y));
+}
+
+// The finest cascade that holds the point, blended into the next one near its edge.
+static float ShadowVisibility(float3 wpos, float3 N, float3 L)
+{
+    if (gShadowStrength <= 0.0f || gCascadeCount == 0u) return 1.0f;
+    for (int c = 0; c < (int)gCascadeCount; ++c)
+    {
+        float margin = CascadeMargin(wpos, c);
+        if (margin <= 0.01f) continue;
+        float v = SoftShadow(wpos, N, L, c);
+        float inside = saturate((margin - 0.01f) / 0.08f);
+        if (inside < 1.0f)
+            v = lerp(c + 1 < (int)gCascadeCount ? SoftShadow(wpos, N, L, c + 1) : 1.0f, v, inside);
+        return lerp(1.0f, v, saturate(gShadowStrength));
+    }
+    return 1.0f;
 }
 
 // The sun's true direction travels in a zero intensity spot light with group mask 0
@@ -1006,6 +1062,8 @@ float4 PSMain(VSOut i) : SV_TARGET
     float dist = length(gCameraPos - i.wpos);
     float shadow = 1.0f;
     if ((i.flags & 1u) != 0u && id != M_SKY) shadow = ShadowVisibility(i.wpos, N, KeyDir(sunDir));
+    // KING_SHADOW_DEBUG=1: the shadow factor alone, for tests/shadow_rotation.py.
+    if (gCascadeSplitsNdc.w > 0.5f) return float4(shadow.xxx * 0.8f + 0.1f, 1.0f);
     gPixelOcclusion = ScreenOcclusion(i.pos.xy, dist);
 
     float3 refl = float3(0.0f, 0.0f, 0.0f);

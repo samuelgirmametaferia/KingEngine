@@ -34,6 +34,12 @@ public:
         // 0=off, 1=show shadow factor (grayscale)
         uint32_t debugView = 0;
         bool debugReadbackOnce = false;
+
+        // Cascades as spheres around the viewer instead of slices of the view. Turning
+        // the camera then changes neither the maps nor which one a point uses.
+        bool aroundViewer = false;
+        Float3 viewer{};
+        float radius[3] = { 24.0f, 120.0f, 320.0f };
     };
 
     struct DrawBatch
@@ -73,6 +79,10 @@ public:
         float outShadowTexelSize[2],
         float& outShadowBias,
         float& outShadowStrength);
+
+    // World size of one texel in each cascade, and in w the depth range in metres,
+    // as of the last ComputeCascades with aroundViewer set.
+    const float* CascadeInfo() const { return mCascadeInfo; }
 
     void Render(
         RenderDeviceD3D11& device,
@@ -116,6 +126,10 @@ private:
     ID3D11ShaderResourceView* mShadowSRV = nullptr;
     D3D11_VIEWPORT mShadowViewport{};
     ID3D11RasterizerState* mShadowRS = nullptr;
+    // Scenes built from open meshes need both faces to cast.
+    ID3D11RasterizerState* mShadowRSTwoSided = nullptr;
+    bool mTwoSided = false;
+    float mCascadeInfo[4] = {};
 
     // Shadow diagnostics
     ID3D11Texture2D* mShadowReadbackTex = nullptr;

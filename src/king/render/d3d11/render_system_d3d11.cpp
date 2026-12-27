@@ -1046,7 +1046,8 @@ void RenderSystemD3D11::EnqueueBuild(std::vector<SnapshotItem>& items, const Fru
     {
         std::lock_guard<std::mutex> lock(mWorkMutex);
         // Swap so caller keeps a vector with capacity for the next frame.
-        mPendingItems.swap(items);
+        // A copy, not a swap: the shadow pass still reads the caller's list.
+        mPendingItems = items;
         mPendingFrustum = frustum;
         mPendingValid = true;
     }
@@ -1093,11 +1094,8 @@ void RenderSystemD3D11::BuildPreparedFrame(const std::vector<SnapshotItem>& item
 
         // Frustum culling (sphere)
         Sphere sp{};
-        sp.center = {
-            s.transform.position.x + s.boundsCenter.x,
-            s.transform.position.y + s.boundsCenter.y,
-            s.transform.position.z + s.boundsCenter.z
-        };
+        // Rotation and scale move an off-centre bounds centre.
+        sp.center = TransformPoint(TransformToWorld(s.transform), s.boundsCenter);
         const float sx = s.transform.scale.x;
         const float sy = s.transform.scale.y;
         const float sz = s.transform.scale.z;
@@ -1822,6 +1820,14 @@ void RenderSystemD3D11::RenderGeometryPass(
         shadowSettings.cascadeLambda = settings.cascadeLambda;
         shadowSettings.debugView = settings.shadowDebugView;
         shadowSettings.debugReadbackOnce = settings.debugShadowReadbackOnce;
+        if (settings.cinematic && settings.shadowMaxDistance > 0.0f)
+        {
+            shadowSettings.aroundViewer = true;
+            shadowSettings.viewer = cameraPos;
+            shadowSettings.radius[0] = settings.shadowMaxDistance * 0.10f;
+            shadowSettings.radius[1] = settings.shadowMaxDistance * 0.52f;
+            shadowSettings.radius[2] = settings.shadowMaxDistance * 1.35f;
+        }
 
         float splitsNdc[4] = {};
         uint32_t cascadeCount = 1;
@@ -1977,59 +1983,25 @@ void RenderSystemD3D11::RenderGeometryPass(
             return std::max(rx, std::max(ry, rz));
         };
 
+        // Casters are tested against the light's volume and nothing else: what the
+        // camera can see has no say in what may throw a shadow into view.
         auto intersectsCascade = [&](const SnapshotItem& s, const Mat4x4& cascadeVP) -> bool
         {
-            if (s.boundsRadius <= 0.0f)
+            const float scaleMax = std::max(std::fabs(s.transform.scale.x), std::max(std::fabs(s.transform.scale.y), std::fabs(s.transform.scale.z)));
+            const float radius = s.boundsRadius * scaleMax;
+            if (radius <= 1e-5f)
                 return false;
 
-            const float sx = std::fabs(s.transform.scale.x);
-            const float sy = std::fabs(s.transform.scale.y);
-            const float sz = std::fabs(s.transform.scale.z);
-            const float scaleMax = std::max(sx, std::max(sy, sz));
-            const float rWorld = s.boundsRadius * scaleMax;
-            if (rWorld <= 1e-5f)
-                return false;
-
-            const Mat4x4 Wm = TransformToWorld(s.transform);
-            const Float3 cws = TransformPoint(Wm, s.boundsCenter);
-
-            const XMMATRIX CVP = dx::LoadMat4x4(cascadeVP);
-            const XMVECTOR c0 = XMVectorSet(cws.x, cws.y, cws.z, 1.0f);
-            const XMVECTOR c1x = XMVectorSet(cws.x + rWorld, cws.y, cws.z, 1.0f);
-            const XMVECTOR c1y = XMVectorSet(cws.x, cws.y + rWorld, cws.z, 1.0f);
-            const XMVECTOR c1z = XMVectorSet(cws.x, cws.y, cws.z + rWorld, 1.0f);
-
-            const XMVECTOR p0 = XMVector4Transform(c0, CVP);
-            const XMVECTOR px = XMVector4Transform(c1x, CVP);
-            const XMVECTOR py = XMVector4Transform(c1y, CVP);
-            const XMVECTOR pz = XMVector4Transform(c1z, CVP);
-
-            const float w0 = std::max(1e-6f, XMVectorGetW(p0));
-            const float wx = std::max(1e-6f, XMVectorGetW(px));
-            const float wy = std::max(1e-6f, XMVectorGetW(py));
-            const float wz = std::max(1e-6f, XMVectorGetW(pz));
-
-            const float x0 = XMVectorGetX(p0) / w0;
-            const float y0 = XMVectorGetY(p0) / w0;
-            const float z0 = XMVectorGetZ(p0) / w0;
-
-            auto ndcDist = [&](const XMVECTOR& p, float w) -> float
+            const Float3 c = TransformPoint(TransformToWorld(s.transform), s.boundsCenter);
+            const float* m = cascadeVP.m;
+            // The cascades are orthographic: clip space is an affine image of the world.
+            for (int axis = 0; axis < 3; ++axis)
             {
-                const float xn = XMVectorGetX(p) / w;
-                const float yn = XMVectorGetY(p) / w;
-                const float dx = xn - x0;
-                const float dy = yn - y0;
-                return std::sqrt(dx * dx + dy * dy);
-            };
-
-            const float rNdcXY = std::max(ndcDist(px, wx), std::max(ndcDist(py, wy), ndcDist(pz, wz)));
-            // Conservative z radius: reuse XY radius.
-            const float rNdcZ = rNdcXY;
-
-            if (x0 < -1.0f - rNdcXY || x0 > 1.0f + rNdcXY) return false;
-            if (y0 < -1.0f - rNdcXY || y0 > 1.0f + rNdcXY) return false;
-            // D3D clip z for ortho is [0,1]
-            if (z0 < 0.0f - rNdcZ || z0 > 1.0f + rNdcZ) return false;
+                const float at = c.x * m[axis] + c.y * m[4 + axis] + c.z * m[8 + axis] + m[12 + axis];
+                const float reach = radius * std::sqrt(m[axis] * m[axis] + m[4 + axis] * m[4 + axis] + m[8 + axis] * m[8 + axis]);
+                if (at + reach < (axis == 2 ? 0.0f : -1.0f) || at - reach > 1.0f)
+                    return false;
+            }
             return true;
         };
 
@@ -2736,6 +2708,9 @@ PointShadowPassDone:
         out.lightCB = mLightCB;
         out.shadowMap = doShadows ? shadowSrv : nullptr;
         out.shadowSampler = shadowSamplerLinear;
+        out.debugView = settings.shadowDebugView != 0;
+        if (doShadows)
+            std::memcpy(out.cascadeInfo, mShadows->CascadeInfo(), sizeof(out.cascadeInfo));
         out.surfaceVS = surface->VS();
         out.surfaceLayout = surface->InputLayout();
         out.setCamera = [&](const CinematicD3D11::View& view)

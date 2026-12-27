@@ -27,7 +27,7 @@ void Release(T*& p)
 struct FrameData
 {
     Mat4x4 invViewProj, curViewProj, prevViewProj, frameViewProj;
-    float eye[4], screen[4], sun[4], key[4], keyRgb[4], toggles[4], toggles2[4], post[4];
+    float eye[4], screen[4], sun[4], key[4], keyRgb[4], toggles[4], toggles2[4], post[4], cascadeInfo[4];
     float sh[9][4];
     float lampPos[CinematicSettings::kMaxLamps][4];
     float lampRgb[CinematicSettings::kMaxLamps][4];
@@ -67,7 +67,7 @@ void Update(ID3D11DeviceContext* ctx, ID3D11Buffer* buffer, const T& data)
 void UnbindPixelResources(ID3D11DeviceContext* ctx)
 {
     ID3D11ShaderResourceView* none[8] = {};
-    ctx->PSSetShaderResources(10, 7, none);
+    ctx->PSSetShaderResources(9, 7, none);
 }
 
 } // namespace
@@ -344,7 +344,7 @@ void CinematicD3D11::Render(RenderDeviceD3D11& device, const CinematicSettings& 
 
     // Sub-pixel camera offset from a short low discrepancy sequence.
     View view = frame.view;
-    if (s.antiAliasing)
+    if (s.antiAliasing && !frame.debugView)
     {
         Mat4x4 jitter;
         const uint32_t i = mFrameIndex % 8u + 1u;
@@ -366,6 +366,7 @@ void CinematicD3D11::Render(RenderDeviceD3D11& device, const CinematicSettings& 
     Set4(f.toggles, s.imageBasedLight && mSkyMap.srv ? 1.0f : 0.0f, s.groundBounce ? 1.0f : 0.0f, ao ? 1.0f : 0.0f, mirror >= 0 ? 1.0f : 0.0f);
     Set4(f.toggles2, s.detailTextures ? 1.0f : 0.0f, (float)s.quality, s.exposure, s.bloom ? s.bloomStrength : 0.0f);
     Set4(f.post, s.autoExposure ? 1.0f : 0.0f, s.antiAliasing ? 1.0f : 0.0f, mHistoryValid ? 1.0f : 0.0f, (float)std::min(s.lampCount, CinematicSettings::kMaxLamps));
+    std::memcpy(f.cascadeInfo, frame.cascadeInfo, sizeof(f.cascadeInfo));
     if (s.sky)
         std::memcpy(f.sh, s.sky->sh, sizeof(f.sh));
     for (uint32_t i = 0; i < s.lampCount && i < CinematicSettings::kMaxLamps; ++i)
@@ -380,6 +381,7 @@ void CinematicD3D11::Render(RenderDeviceD3D11& device, const CinematicSettings& 
     ID3D11SamplerState* samplers[2] = { mWrap, mLinear };
     ctx->PSSetSamplers(6, 2, samplers);
     ctx->PSSetSamplers(2, 1, &mPoint);
+    ctx->PSSetSamplers(3, 1, &mPoint); // raw shadow depths
 
     const float blendFactor[4] = {};
     auto bindSurface = [&](const D3D11_VIEWPORT& vp, ID3D11RasterizerState* rs, ID3D11DepthStencilState* dss, ID3D11PixelShader* ps) {
@@ -440,7 +442,7 @@ void CinematicD3D11::Render(RenderDeviceD3D11& device, const CinematicSettings& 
     ctx->OMSetRenderTargets(0, nullptr, nullptr);
 
     const Target* image = &mScene;
-    if (s.volumetrics)
+    if (s.volumetrics && !frame.debugView)
     {
         const float steps = low ? 0.0f : s.quality == RenderQuality::High ? 22.0f : 12.0f;
         ctx->PSSetConstantBuffers(1, 1, &frame.lightCB);
@@ -455,10 +457,10 @@ void CinematicD3D11::Render(RenderDeviceD3D11& device, const CinematicSettings& 
     }
 
     const uint32_t now = mFrameIndex & 1u, before = now ^ 1u;
-    if (s.antiAliasing)
+    if (s.antiAliasing && !frame.debugView)
     {
         ctx->PSSetShaderResources(13, 1, &mDepth.srv);
-        ctx->PSSetShaderResources(16, 1, &mHistory[before].srv);
+        ctx->PSSetShaderResources(9, 1, &mHistory[before].srv);
         Pass(ctx, "PSTaa", mHistory[now], 0.0f, 0.0f, image);
         image = &mHistory[now];
     }
@@ -476,7 +478,7 @@ void CinematicD3D11::Render(RenderDeviceD3D11& device, const CinematicSettings& 
     if (s.autoExposure)
     {
         Pass(ctx, "PSLuminance", mLuminance, 0.0f, 0.0f, image);
-        ctx->PSSetShaderResources(16, 1, &mAdapted[before].srv);
+        ctx->PSSetShaderResources(9, 1, &mAdapted[before].srv);
         Pass(ctx, "PSAdapt", mAdapted[now], 0.05f, 0.0f, &mLuminance);
     }
 
@@ -484,10 +486,10 @@ void CinematicD3D11::Render(RenderDeviceD3D11& device, const CinematicSettings& 
     if (final && device.RTV())
     {
         mFullscreen.Begin(ctx, device.RTV(), device.Viewport());
-        SetPass(ctx, 1.0f / w, 1.0f / h, s.targetLuminance, 0.0f);
+        SetPass(ctx, 1.0f / w, 1.0f / h, s.targetLuminance, frame.debugView ? 1.0f : 0.0f);
         ctx->PSSetShaderResources(14, 1, &image->srv);
         ctx->PSSetShaderResources(15, 1, &mBloom[0].srv);
-        ctx->PSSetShaderResources(16, 1, &mAdapted[now].srv);
+        ctx->PSSetShaderResources(9, 1, &mAdapted[now].srv);
         ctx->PSSetShader(final, nullptr, 0);
         mFullscreen.Draw(ctx);
         UnbindPixelResources(ctx);

@@ -6,6 +6,7 @@
 #include "../render/d3d11/render_device_d3d11.h"
 
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -33,8 +34,10 @@ public:
     bool Button(const char* label);
     bool Toggle(const char* label, bool& value);
     bool Slider(const char* label, float& value, float lo, float hi);
-    // A row of buttons; returns the one clicked, or -1.
-    int Choice(const char* const* names, int count, int selected);
+    // A grid of buttons; returns the one clicked, or -1.
+    int Choice(const char* const* names, int count, int selected, int columns = 0);
+    // Lay the following buttons and toggles side by side; 1 ends it.
+    void Columns(int columns);
     void End();
     // Covers the whole frame with black at the given opacity, under the panel.
     void Fade(float opacity) { mFade = opacity; }
@@ -54,8 +57,9 @@ private:
     void Quad(float x, float y, float w, float h, uint32_t rgba, int glyph = -1);
     void Write(float x, float y, const char* text, uint32_t rgba);
     bool Hit(float x, float y, float w, float h) const;
+    // Claims the next cell of the current row.
+    void Cell(float height, float gap, float& x, float& y, float& width);
 
-    king::ShaderCache mShaders;
     ID3D11VertexShader* mVS = nullptr;
     ID3D11PixelShader* mPS = nullptr;
     ID3D11InputLayout* mLayout = nullptr;
@@ -82,6 +86,9 @@ private:
     float mScreenWidth = 1.0f;
     float mScreenHeight = 1.0f;
     float mFade = 0.0f;
+    int mColumns = 1;
+    int mColumn = 0;
+    float mRowHeight = 0.0f;
     int mWidget = 0;
     int mDragging = -1;
 };
