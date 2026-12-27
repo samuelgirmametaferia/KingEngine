@@ -369,6 +369,9 @@ float4 PSTaa(FSOut i) : SV_TARGET
 
     float3 history = Compress(gThird.SampleLevel(gLinearSampler, from, 0.0f).rgb);
     float moving = saturate(length(motion * gScreen.xy) * 0.5f);
+    // Alpha remembers how far away each pixel was. Something much nearer there last
+    // frame has moved off (a post passed close by), so its colour must not linger.
+    moving = max(moving, step(gThird.SampleLevel(gPointSampler, from, 0.0f).a * 1.3f + 0.6f, before.w));
     // Jitter moves thin detail in and out of the neighbourhood, so a still picture
     // that clamps tightly blinks. Trust history more the less the pixel moves.
     float spread = lerp(5.0f, 1.0f, moving);
@@ -376,7 +379,7 @@ float4 PSTaa(FSOut i) : SV_TARGET
     float3 high3 = mean + deviation * spread;
     history = clamp(history, lerp(low3, max(lo, low3), moving), lerp(high3, min(hi, high3), moving));
     float3 result = lerp(history, current, lerp(0.05f, 0.16f, moving));
-    return float4(Expand(result), 1.0f);
+    return float4(Expand(result), min(now.w, 60000.0f));
 }
 
 // ---- bloom -------------------------------------------------------------------
