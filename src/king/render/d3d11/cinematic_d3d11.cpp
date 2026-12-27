@@ -67,7 +67,7 @@ void Update(ID3D11DeviceContext* ctx, ID3D11Buffer* buffer, const T& data)
 void UnbindPixelResources(ID3D11DeviceContext* ctx)
 {
     ID3D11ShaderResourceView* none[8] = {};
-    ctx->PSSetShaderResources(10, 7, none);
+    ctx->PSSetShaderResources(9, 7, none);
 }
 
 } // namespace
@@ -460,7 +460,7 @@ void CinematicD3D11::Render(RenderDeviceD3D11& device, const CinematicSettings& 
     if (s.antiAliasing && !frame.debugView)
     {
         ctx->PSSetShaderResources(13, 1, &mDepth.srv);
-        ctx->PSSetShaderResources(16, 1, &mHistory[before].srv);
+        ctx->PSSetShaderResources(9, 1, &mHistory[before].srv);
         Pass(ctx, "PSTaa", mHistory[now], 0.0f, 0.0f, image);
         image = &mHistory[now];
     }
@@ -478,7 +478,7 @@ void CinematicD3D11::Render(RenderDeviceD3D11& device, const CinematicSettings& 
     if (s.autoExposure)
     {
         Pass(ctx, "PSLuminance", mLuminance, 0.0f, 0.0f, image);
-        ctx->PSSetShaderResources(16, 1, &mAdapted[before].srv);
+        ctx->PSSetShaderResources(9, 1, &mAdapted[before].srv);
         Pass(ctx, "PSAdapt", mAdapted[now], 0.05f, 0.0f, &mLuminance);
     }
 
@@ -489,7 +489,7 @@ void CinematicD3D11::Render(RenderDeviceD3D11& device, const CinematicSettings& 
         SetPass(ctx, 1.0f / w, 1.0f / h, s.targetLuminance, frame.debugView ? 1.0f : 0.0f);
         ctx->PSSetShaderResources(14, 1, &image->srv);
         ctx->PSSetShaderResources(15, 1, &mBloom[0].srv);
-        ctx->PSSetShaderResources(16, 1, &mAdapted[now].srv);
+        ctx->PSSetShaderResources(9, 1, &mAdapted[now].srv);
         ctx->PSSetShader(final, nullptr, 0);
         mFullscreen.Draw(ctx);
         UnbindPixelResources(ctx);

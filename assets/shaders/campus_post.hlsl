@@ -77,7 +77,7 @@ Texture2DArray<float> gShadowMap : register(t0);
 Texture2D<float4> gDepthMap : register(t13);
 Texture2D<float4> gInput : register(t14);
 Texture2D<float4> gSecond : register(t15);
-Texture2D<float4> gThird : register(t16);
+Texture2D<float4> gThird : register(t9);
 SamplerComparisonState gShadowSampler : register(s1);
 SamplerState gPointSampler : register(s2);
 SamplerState gLinearSampler : register(s7);

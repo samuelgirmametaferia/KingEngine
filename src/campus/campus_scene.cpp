@@ -1,6 +1,6 @@
 // Plugs the campus into the demo app (see src/scenes/scene.h).
-// Keys: N advances the time of day by an hour, M cycles afternoon / golden hour / blue
-// hour / night, F toggles the fly-through, Z cycles quality and 1-9 switch effects.
+// Keys: N advances the time of day by an hour, F toggles the fly-through and Z cycles
+// quality. Scenes and camera set-ups are listed in src/scenes/shots.h.
 // Walking handles steps and collision itself.
 #include "../scenes/scene.h"
 #include "../king/ui/overlay.h"
@@ -13,6 +13,10 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <chrono>
+#ifndef __EMSCRIPTEN__
+#include <future>
+#endif
 
 namespace king::demo
 {
@@ -58,15 +62,15 @@ struct Effect
 };
 
 const Effect kEffects[] = {
-    { "reflections", "1  Planar reflections", &CinematicSettings::reflections },
-    { "ssao", "2  Ambient occlusion", &CinematicSettings::ambientOcclusion },
-    { "volumetrics", "3  Volumetric light", &CinematicSettings::volumetrics },
-    { "ibl", "4  Image based light", &CinematicSettings::imageBasedLight },
-    { "bounce", "5  Ground bounce", &CinematicSettings::groundBounce },
-    { "textures", "6  Detail textures", &CinematicSettings::detailTextures },
-    { "bloom", "7  Bloom", &CinematicSettings::bloom },
-    { "exposure", "8  Auto exposure", &CinematicSettings::autoExposure },
-    { "taa", "9  Temporal AA", &CinematicSettings::antiAliasing },
+    { "reflections", "Reflections", &CinematicSettings::reflections },
+    { "ssao", "Occlusion", &CinematicSettings::ambientOcclusion },
+    { "volumetrics", "Volumetric", &CinematicSettings::volumetrics },
+    { "ibl", "Sky light", &CinematicSettings::imageBasedLight },
+    { "bounce", "GI bounce", &CinematicSettings::groundBounce },
+    { "textures", "Textures", &CinematicSettings::detailTextures },
+    { "bloom", "Bloom", &CinematicSettings::bloom },
+    { "exposure", "Exposure", &CinematicSettings::autoExposure },
+    { "taa", "Smoothing", &CinematicSettings::antiAliasing },
 };
 
 class CampusScene final : public DemoScene
@@ -98,7 +102,7 @@ public:
         mCampus.Build(scene, mSettings.quality == RenderQuality::Low ? campus::Quality::Low : campus::Quality::High);
         mBaker.day.Load((assets + "/day.hdr").c_str());
         mBaker.dusk.Load((assets + "/dusk.hdr").c_str());
-        mSettings.sky = &mSky;
+        mSettings.sky = &mSky[0];
 
         const campus::ReflectionPlane* planes[2] = { &mCampus.pool, &mCampus.river };
         for (int i = 0; i < 2; ++i)
@@ -110,7 +114,7 @@ public:
         if (const char* hour = std::getenv("KING_CAMPUS_HOUR"))
             mHours = static_cast<float>(std::atof(hour));
         SetHours(scene, mHours, true);
-        mFlying = mOptions.fly || std::getenv("KING_CAMPUS_FLY") != nullptr;
+        mFlying = std::getenv("KING_CAMPUS_FLY") != nullptr;
 
         const Entity cameraEntity = scene.reg.CreateEntity();
         Transform& t = scene.reg.transforms.Emplace(cameraEntity);
@@ -132,8 +136,15 @@ public:
         const float dt = static_cast<float>(seconds - mLastSeconds);
         mLastSeconds = seconds;
         mSettings.seconds = static_cast<float>(seconds);
+        if (mPlaying && dt > 0.0f && dt < 0.5f)
+        {
+            float hours = mHours + dt * 0.6f;
+            if (hours > 23.0f) hours = 5.5f;
+            SetHours(scene, hours, false);
+        }
+        FinishBake();
         if (mSkyStale && seconds - mBakedAt > 0.12)
-            Bake();
+            StartBake();
         CameraComponent* cc = scene.reg.cameras.TryGet(mCamera);
         Transform* t = scene.reg.transforms.TryGet(mCamera);
         if (!cc || !t)
@@ -151,7 +162,7 @@ public:
             cc->camera.SetPosition(k.position);
             t->position = k.position;
         }
-        else if (!mOptions.fixedCamera)
+        else if (!mHold)
         {
             // Settle onto steps and ground even while standing still.
             Float3 eye = cc->camera.Position();
@@ -171,7 +182,7 @@ public:
             next = mWalker;
             return;
         }
-        mOptions.fixedCamera = false;
+        mHold = false;
         // The app proposes a free-fly position; walk toward it with collision.
         Float3 eye = mWalker;
         const float dt = 1.0f / 60.0f;
@@ -191,21 +202,22 @@ public:
     {
         if (key == 'N')
             SetHours(scene, std::fmod(mHours + 1.0f, 24.0f), true);
-        else if (key == 'M')
-        {
-            static const float presets[] = { 15.8f, 17.5f, 18.85f, 21.5f };
-            mPreset = (mPreset + 1) % 4;
-            SetHours(scene, presets[mPreset], true);
-        }
         else if (key == 'F')
             ToggleFlight(scene);
         else if (key == 'Z')
             mSettings.quality = static_cast<RenderQuality>((static_cast<uint32_t>(mSettings.quality) + 1u) % 3u);
-        else if (key >= '1' && key <= '9')
-        {
-            bool& flag = mSettings.*kEffects[key - '1'].flag;
-            flag = !flag;
-        }
+    }
+
+    void ApplyShot(Scene& scene, float hour, bool fly, bool hold) override
+    {
+        mPlaying = false;
+        mFlying = fly;
+        mFlyStart = mLastSeconds;
+        mHold = hold;
+        if (const CameraComponent* cc = scene.reg.cameras.TryGet(mCamera))
+            mWalker = cc->camera.Position();
+        if (hour >= 0.0f && std::fabs(hour - mHours) > 0.001f)
+            SetHours(scene, hour, true);
     }
 
     void BuildUi(Scene& scene, ui::Overlay& ui) override
@@ -213,14 +225,19 @@ public:
         const int minutes = static_cast<int>(std::lround(mHours * 60.0f));
         char label[32];
         std::snprintf(label, sizeof(label), "Time of day  %02d:%02d", minutes / 60 % 24, minutes % 60);
+        ui.Heading(label);
         float hours = mHours;
-        if (ui.Slider(label, hours, 5.5f, 23.0f))
+        if (ui.Slider("", hours, 5.5f, 23.0f))
+        {
+            mPlaying = false;
             SetHours(scene, hours, false);
-        static const char* const names[] = { "Day", "Golden", "Blue", "Night" };
-        static const float presets[] = { 15.8f, 17.5f, 18.85f, 21.5f };
-        const int preset = ui.Choice(names, 4, -1);
-        if (preset >= 0)
-            SetHours(scene, presets[preset], true);
+        }
+        ui.Columns(2);
+        if (ui.Button(mPlaying ? "Pause time" : "Play time"))
+            mPlaying = !mPlaying;
+        if (ui.Button(mFlying ? "Stop flight" : "Fly-through"))
+            ToggleFlight(scene);
+        ui.Columns(1);
 
         ui.Heading("Quality  (Z)");
         static const char* const levels[] = { "Low", "Medium", "High" };
@@ -229,10 +246,10 @@ public:
             mSettings.quality = static_cast<RenderQuality>(level);
 
         ui.Heading("Effects");
+        ui.Columns(2);
         for (const Effect& effect : kEffects)
             ui.Toggle(effect.label, mSettings.*effect.flag);
-        if (ui.Button(mFlying ? "Stop fly-through  (F)" : "Fly-through  (F)"))
-            ToggleFlight(scene);
+        ui.Columns(1);
     }
 
     // The engine has no model or scene file format; the one thing it loads at run
@@ -243,6 +260,10 @@ public:
     bool OpenFile(Scene& scene, const std::string& path) override
     {
         campus::HdrImage image;
+#ifndef __EMSCRIPTEN__
+        if (mBaking.valid())
+            mBaking.wait(); // the bake reads the picture being replaced
+#endif
         if (!image.Load(path.c_str()))
         {
             std::printf("Could not read %s as a Radiance .hdr image.\n", path.c_str());
@@ -261,6 +282,7 @@ private:
     {
         mFlying = !mFlying;
         mFlyStart = mLastSeconds;
+        mHold = false;
         if (!mFlying)
             if (CameraComponent* cc = scene.reg.cameras.TryGet(mCamera))
                 cc->camera.SetPosition(mWalker);
@@ -317,18 +339,66 @@ private:
             Bake();
     }
 
+    // Baking the sky takes tens of milliseconds, so while time is moving it runs on
+    // another thread and the new sky is swapped in when ready.
     void Bake()
     {
-        mBaker.Bake(mHours, mSky);
+#ifndef __EMSCRIPTEN__
+        if (mBaking.valid())
+            mBaking.get();
+#endif
+        const int next = mShown ^ 1;
+        mSky[next].version = mSky[mShown].version;
+        mBaker.Bake(mHours, mSky[next]);
+        Show(next);
         mSkyStale = false;
         mBakedAt = mLastSeconds;
     }
 
-    mutable SceneOptions mOptions;
+    void StartBake()
+    {
+#ifdef __EMSCRIPTEN__
+        Bake();
+#else
+        if (mBaking.valid())
+            return;
+        const int next = mShown ^ 1;
+        mSky[next].version = mSky[mShown].version;
+        const float hours = mHours;
+        mBaking = std::async(std::launch::async, [this, next, hours] { mBaker.Bake(hours, mSky[next]); });
+        mSkyStale = false;
+        mBakedAt = mLastSeconds;
+#endif
+    }
+
+    void FinishBake()
+    {
+#ifndef __EMSCRIPTEN__
+        if (mBaking.valid() && mBaking.wait_for(std::chrono::seconds(0)) == std::future_status::ready)
+        {
+            mBaking.get();
+            Show(mShown ^ 1);
+        }
+#endif
+    }
+
+    void Show(int which)
+    {
+        mShown = which;
+        mSettings.sky = &mSky[which];
+    }
+
+    SceneOptions mOptions;
     mutable campus::Campus mCampus; // walking state advances inside ConstrainCamera
     mutable Float3 mWalker{};
     campus::SkyBaker mBaker;
-    render::SkyProbe mSky;
+    render::SkyProbe mSky[2];
+    int mShown = 0;
+#ifndef __EMSCRIPTEN__
+    std::future<void> mBaking;
+#endif
+    mutable bool mHold = false;
+    bool mPlaying = false;
     CinematicSettings mSettings;
     Entity mCamera = kInvalidEntity;
     double mLastSeconds = 0.0;

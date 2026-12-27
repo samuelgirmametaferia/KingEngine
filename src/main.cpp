@@ -7,17 +7,26 @@
 #include "king/render/d3d11/render_system_d3d11.h"
 #include "king/time/time.h"
 #include "king/math/dxmath.h"
+#include "king/ui/overlay.h"
 #include "scenes/spheres_scene.h"
+#include "scenes/shots.h"
 #include "platform/app_options.h"
 #ifndef _WIN32
 #include "platform/surface.h"
-#include "platform/png_write.h"
+#include "platform/image_io.h"
 #endif
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
+#include <emscripten/html5.h>
 #endif
 
 #include <windows.h>
+#ifdef _WIN32
+#include <commdlg.h>
+#pragma comment(lib, "comdlg32.lib")
+#endif
+
+#include <filesystem>
 
 #include <algorithm>
 #include <cstdio>
@@ -262,21 +271,46 @@ static double NowSeconds()
 }
 #endif
 
+#if defined(_WIN32)
+static constexpr const char* kGraphicsName = "Direct3D 11";
+#elif defined(__EMSCRIPTEN__)
+static constexpr const char* kGraphicsName = "WebGL2";
+#else
+static constexpr const char* kGraphicsName = "OpenGL";
+#endif
+
 static int RunApp(const king::demo::AppOptions& options, HINSTANCE hInstance, int nCmdShow)
 {
     std::printf("King starting...\n");
 
 #ifdef _WIN32
-    const bool offscreen = false; // screenshots are only implemented off Windows
+    const bool offscreen = false; // captures are only implemented off Windows
 #else
-    const bool offscreen = !options.screenshot.empty();
+    const bool offscreen = !options.screenshot.empty() || !options.record.empty();
 #endif
+    const bool recording = offscreen && !options.record.empty();
+
+    // The shot to start in. A recording shows the fly-through unless another scene is named.
+    const bool stressTest = EnvFlag(L"KING_STRESS_TEST");
+    std::string startName = stressTest ? "spheres" : options.scene;
+    if (recording && options.scene == "spheres")
+        startName = "flythrough";
+    int shot = -1;
+    for (int i = 0; i < king::demo::kShotCount; ++i)
+        if (startName == king::demo::kShots[i].name)
+            shot = i;
+    if (shot < 0)
+    {
+        std::printf("Unknown scene '%s'.\n", startName.c_str());
+        king::demo::PrintScenes();
+        return 1;
+    }
 
     king::Window window;
     king::Window::Desc winDesc;
     winDesc.width = 1280;
     winDesc.height = 720;
-    winDesc.title = L"King - Sandbox (D3D11)";
+    winDesc.title = L"KingEngine";
     winDesc.resizable = true;
 
 #ifdef _WIN32
@@ -294,54 +328,121 @@ static int RunApp(const king::demo::AppOptions& options, HINSTANCE hInstance, in
 
     // A fixed render size is scaled to the window when it is presented.
     const bool fixedSize = options.width > 0 && options.height > 0;
+    // Without one, follow the window up to 1080 lines: high density displays would
+    // otherwise ask for several times the pixels.
+    auto renderSize = [](uint32_t& w, uint32_t& h)
+    {
+        if (h > 1080u)
+        {
+            w = (uint32_t)((uint64_t)w * 1080u / h);
+            h = 1080u;
+        }
+    };
     UINT width = fixedSize ? options.width : window.ClientWidth();
     UINT height = fixedSize ? options.height : window.ClientHeight();
+    if (!fixedSize)
+        renderSize(width, height);
 
     float cameraNearZ = 0.1f;
     float cameraFarZ = 2000.0f;
 
-    const bool stressTest = EnvFlag(L"KING_STRESS_TEST");
-
-    // --- ECS sample scene ---
-    king::Scene scene;
+    // --- Worlds ---
+    // Every scene is built up front and kept, so switching between them is instant.
+    struct World
+    {
+        std::string name;
+        std::unique_ptr<king::demo::DemoScene> demo;
+        std::unique_ptr<king::Scene> scene;
+    };
+    std::vector<World> worlds;
 
     king::demo::SceneOptions sceneOptions;
     sceneOptions.stressTest = stressTest;
     sceneOptions.sphereCount = EnvUInt(L"KING_SPHERE_COUNT", 260u);
     sceneOptions.animate = !EnvFlag(L"KING_DISABLE_SPHERE_MOTION");
+    sceneOptions.quality = options.quality;
+    sceneOptions.off = options.off;
 
-    const std::string sceneName = stressTest ? "spheres" : options.scene;
-    std::unique_ptr<king::demo::DemoScene> demo = king::demo::CreateScene(sceneName, sceneOptions);
-    if (!demo)
+    for (const char* name : { "campus", "spheres" })
     {
-        std::printf("Unknown scene '%s', or it is not part of this build.\n", sceneName.c_str());
+        World world{ name, king::demo::CreateScene(name, sceneOptions), std::make_unique<king::Scene>() };
+        if (!world.demo)
+            continue; // not part of this build
+        // Captures and benchmarks only need the world they show.
+        if ((offscreen || options.bench > 0 || stressTest) && world.name != king::demo::kShots[shot].world)
+            continue;
+        world.demo->Build(*world.scene, (height > 0) ? ((float)width / (float)height) : (16.0f / 9.0f));
+        worlds.push_back(std::move(world));
+    }
+    int current = -1;
+    for (int i = 0; i < (int)worlds.size(); ++i)
+        if (worlds[i].name == king::demo::kShots[shot].world)
+            current = i;
+    if (current < 0)
+    {
+        std::printf("Scene '%s' is not part of this build.\n", startName.c_str());
         return 1;
     }
-    demo->Build(scene, (height > 0) ? ((float)width / (float)height) : (16.0f / 9.0f));
 
     // Mouse look keeps its own yaw and pitch so the horizon never rolls.
     float camYaw = 0.0f;
     float camPitch = 0.0f;
-    for (auto e : scene.reg.cameras.Entities())
-    {
-        auto* cc = scene.reg.cameras.TryGet(e);
-        auto* t = scene.reg.transforms.TryGet(e);
-        if (!cc || !t || !cc->primary)
-            continue;
+    cameraNearZ = king::PerspectiveParams{}.nearZ;
+    cameraFarZ = king::PerspectiveParams{}.farZ;
 
-        cameraNearZ = king::PerspectiveParams{}.nearZ;
-        cameraFarZ = king::PerspectiveParams{}.farZ;
-        if (options.hasCamera)
+    auto primaryCamera = [&](king::Camera** camera, king::Transform** transform) -> bool
+    {
+        king::Scene& scene = *worlds[current].scene;
+        for (auto e : scene.reg.cameras.Entities())
         {
-            t->position = options.cameraPosition;
-            cc->camera.SetPosition(t->position);
-            SetYawPitch(cc->camera, options.cameraYaw, options.cameraPitch);
+            auto* cc = scene.reg.cameras.TryGet(e);
+            auto* t = scene.reg.transforms.TryGet(e);
+            if (cc && t && cc->primary)
+            {
+                *camera = &cc->camera;
+                *transform = t;
+                return true;
+            }
         }
-        const king::Float3 f = cc->camera.Forward();
+        return false;
+    };
+    // The scene may move the camera itself; look input continues from where it points.
+    auto syncLook = [&]()
+    {
+        king::Camera* camera = nullptr;
+        king::Transform* t = nullptr;
+        if (!primaryCamera(&camera, &t))
+            return;
+        const king::Float3 f = camera->Forward();
         camYaw = std::atan2(f.x, f.z);
         camPitch = -std::asin(std::max(-1.0f, std::min(1.0f, f.y)));
-        break;
-    }
+    };
+
+    std::string windowTitle;
+    auto applyShot = [&](int index, bool withCommandLineCamera)
+    {
+        const king::demo::Shot& s = king::demo::kShots[index];
+        for (int i = 0; i < (int)worlds.size(); ++i)
+            if (worlds[i].name == s.world)
+                current = i;
+        shot = index;
+        const bool given = withCommandLineCamera && options.hasCamera;
+        king::Camera* camera = nullptr;
+        king::Transform* t = nullptr;
+        if (primaryCamera(&camera, &t) && (s.place || given))
+        {
+            const float toRadians = 3.14159265f / 180.0f;
+            t->position = given ? options.cameraPosition : king::Float3{ s.x, s.y, s.z };
+            camera->SetPosition(t->position);
+            SetYawPitch(*camera, given ? options.cameraYaw : s.yaw * toRadians, given ? options.cameraPitch : s.pitch * toRadians);
+        }
+        // An hour from the environment wins over the starting shot's.
+        const bool keepHour = withCommandLineCamera && std::getenv("KING_CAMPUS_HOUR") != nullptr;
+        worlds[current].demo->ApplyShot(*worlds[current].scene, keepHour ? -1.0f : s.hour, s.fly, s.place || given);
+        syncLook();
+        windowTitle = std::string("KingEngine - ") + s.label;
+        window.SetTitle(std::wstring(windowTitle.begin(), windowTitle.end()));
+    };
 
     auto rotateCamera = [&](king::Camera& camera, float yaw, float pitch)
     {
@@ -355,8 +456,8 @@ static int RunApp(const king::demo::AppOptions& options, HINSTANCE hInstance, in
     if (FAILED(initHr))
     {
         LogHResult("RenderDeviceD3D11::Initialize", initHr);
-        std::printf("Failed to initialize D3D11 device.\n");
-        ShowError(window.Handle(), L"Failed to initialize D3D11. Check the debug output for details.");
+        std::printf("Failed to initialize the %s device.\n", kGraphicsName);
+        ShowError(window.Handle(), L"Failed to initialize the graphics device. Check the output for details.");
         return 1;
     }
 
@@ -371,6 +472,35 @@ static int RunApp(const king::demo::AppOptions& options, HINSTANCE hInstance, in
     }
 
     device.QueueResize(width, height);
+
+    king::ui::Overlay overlay;
+    if (!overlay.Initialize(device, JoinPath(GetExeDirectory(), L"..\\..\\assets\\shaders\\overlay.hlsl")))
+        std::printf("The on screen panel is unavailable.\n");
+
+    applyShot(shot, true);
+    if (!options.open.empty() && !worlds[current].demo->OpenFile(*worlds[current].scene, options.open))
+        std::printf("This scene could not open %s\n", options.open.c_str());
+
+    bool showUi = options.ui || (!offscreen && options.bench == 0 && !stressTest);
+    float pointerX = -1.0f, pointerY = -1.0f; // window points
+    bool pointerDown = false;
+    bool pointerPressed = false; // pressed and possibly released within one frame
+    bool captureRefused = false;
+    // Scene changes fade through black.
+    int pendingShot = -1;
+    float fade = 0.0f;
+
+    // Offscreen captures count frames: a short warm up, then a fixed 60 fps clock.
+    constexpr uint32_t kRecordWarmup = 30u;
+    uint32_t recordFrames = options.frames;
+    if (recording)
+    {
+        const float length = worlds[current].demo->FlythroughSeconds();
+        if (recordFrames == 0)
+            recordFrames = king::demo::kShots[shot].fly && length > 0.0f ? (uint32_t)(length * 60.0f) : 600u;
+        std::error_code error;
+        std::filesystem::create_directories(options.record, error);
+    }
 
     king::Frustum frustum{};
     king::Mat4x4 viewProj{};
@@ -440,11 +570,26 @@ static int RunApp(const king::demo::AppOptions& options, HINSTANCE hInstance, in
         }
     }
 
-    auto* spheres = dynamic_cast<king::demo::SpheresScene*>(demo.get());
+    auto* spheres = dynamic_cast<king::demo::SpheresScene*>(worlds[current].demo.get());
 
     uint32_t frameIndex = 0;
     double benchStart = 0.0;
     int exitCode = 0;
+
+    // Mouse positions arrive in window points; the panel is laid out in render pixels.
+    auto pointerScale = [&]() -> float
+    {
+#ifdef __EMSCRIPTEN__
+        double cssWidth = 0.0, cssHeight = 0.0;
+        emscripten_get_element_css_size("#canvas", &cssWidth, &cssHeight);
+        const double points = cssWidth;
+#elif defined(_WIN32)
+        const double points = window.ClientWidth();
+#else
+        const double points = window.ClientWidth() / king::platform::PixelDensity(window.Handle());
+#endif
+        return points > 0.0 ? (float)(device.BackBufferWidth() / points) : 1.0f;
+    };
 
     king::Window::Event ev{};
     // One frame; returns false when the app should exit.
@@ -473,9 +618,28 @@ static int RunApp(const king::demo::AppOptions& options, HINSTANCE hInstance, in
             }
         }
 
-        // Screenshots animate on a fixed clock so they are reproducible.
-        const double sceneSeconds = offscreen ? (double)frameIndex / 60.0 : time.TotalSeconds();
+        // Captures animate on a fixed clock so they are reproducible.
+        const double sceneSeconds = recording ? (frameIndex > kRecordWarmup ? (double)(frameIndex - kRecordWarmup) / 60.0 : 0.0)
+                                    : offscreen ? (double)frameIndex / 60.0
+                                                : time.TotalSeconds();
+
+        // Halfway through a fade, change scene.
+        if (pendingShot >= 0)
+        {
+            fade = std::min(1.0f, fade + (float)time.DeltaSeconds() * 6.0f);
+            if (fade >= 1.0f)
+            {
+                applyShot(pendingShot, false);
+                pendingShot = -1;
+            }
+        }
+        else
+            fade = std::max(0.0f, fade - (float)time.DeltaSeconds() * 4.0f);
+
+        king::Scene& scene = *worlds[current].scene;
+        king::demo::DemoScene* demo = worlds[current].demo.get();
         demo->Update(scene, sceneSeconds);
+        syncLook();
 
         if (stressTest && spheres)
             spheres->GrowStressGrid(scene, stressCurrentTarget);
@@ -488,7 +652,11 @@ static int RunApp(const king::demo::AppOptions& options, HINSTANCE hInstance, in
             if (ev.type == king::Window::EventType::Resize)
             {
                 if (!fixedSize && ev.width > 0 && ev.height > 0)
-                    device.QueueResize((uint32_t)ev.width, (uint32_t)ev.height);
+                {
+                    uint32_t w = ev.width, h = ev.height;
+                    renderSize(w, h);
+                    device.QueueResize(w, h);
+                }
             }
             else if (ev.type == king::Window::EventType::CloseRequested)
             {
@@ -518,6 +686,12 @@ static int RunApp(const king::demo::AppOptions& options, HINSTANCE hInstance, in
             }
             else if (ev.type == king::Window::EventType::MouseButtonDown)
             {
+                if (ev.button == king::Window::MouseButton::Left && !MouseCaptured(window))
+                {
+                    pointerX = (float)ev.mouseX;
+                    pointerY = (float)ev.mouseY;
+                    pointerDown = pointerPressed = true;
+                }
                 if (ev.button == king::Window::MouseButton::Right)
                 {
                     input.rmbDown = true;
@@ -527,8 +701,10 @@ static int RunApp(const king::demo::AppOptions& options, HINSTANCE hInstance, in
 #endif
                 }
 #ifndef _WIN32
-                // Click to look around; Esc releases the mouse.
-                if (ev.button == king::Window::MouseButton::Left && !window.MouseCaptured())
+                // Click the view to look around; Esc releases the mouse.
+                const bool onPanel = showUi && overlay.Contains(pointerX * pointerScale(), pointerY * pointerScale());
+                captureRefused = onPanel; // the browser captures on its own; undo that
+                if (ev.button == king::Window::MouseButton::Left && !window.MouseCaptured() && !onPanel)
                 {
                     window.SetMouseCaptured(true);
                     input.haveMousePos = false;
@@ -537,6 +713,8 @@ static int RunApp(const king::demo::AppOptions& options, HINSTANCE hInstance, in
             }
             else if (ev.type == king::Window::EventType::MouseButtonUp)
             {
+                if (ev.button == king::Window::MouseButton::Left)
+                    pointerDown = false;
                 if (ev.button == king::Window::MouseButton::Right)
                 {
                     input.rmbDown = false;
@@ -548,6 +726,11 @@ static int RunApp(const king::demo::AppOptions& options, HINSTANCE hInstance, in
             }
             else if (ev.type == king::Window::EventType::MouseMove)
             {
+                if (!MouseCaptured(window))
+                {
+                    pointerX = (float)ev.mouseX;
+                    pointerY = (float)ev.mouseY;
+                }
                 if (!input.haveMousePos)
                 {
                     input.lastMouseX = ev.mouseX;
@@ -571,9 +754,99 @@ static int RunApp(const king::demo::AppOptions& options, HINSTANCE hInstance, in
             }
         }
 
+        auto requestShot = [&](int index)
+        {
+            for (const World& w : worlds)
+                if (w.name == king::demo::kShots[index].world)
+                    pendingShot = index;
+        };
         for (int vk = 0; vk < 256; ++vk)
             if (input.keys[vk] && !prevKeys[vk])
-                demo->OnKeyPressed(scene, (uint32_t)vk);
+            {
+                if (vk >= '0' && vk <= '9')
+                    requestShot(vk == '0' ? 9 : vk - '1');
+                else if (vk == 'H')
+                    showUi = !showUi;
+                else
+                    demo->OnKeyPressed(scene, (uint32_t)vk);
+            }
+#ifndef _WIN32
+        if (captureRefused)
+        {
+            window.SetMouseCaptured(false);
+            captureRefused = window.MouseCaptured() || pointerDown;
+        }
+        std::string chosen;
+        if (king::platform::TakeChosenFile(chosen))
+            demo->OpenFile(scene, chosen);
+#endif
+
+        // The panel.
+        if (showUi)
+        {
+            king::ui::Overlay::Pointer pointer;
+            pointer.x = pointerX * pointerScale();
+            pointer.y = pointerY * pointerScale();
+            pointer.down = pointerDown || pointerPressed;
+            overlay.Begin(pointer, device.BackBufferWidth(), device.BackBufferHeight());
+            overlay.Text("KingEngine");
+            char line[64];
+            const double frameMs = time.Fps() > 0.0 ? 1000.0 / time.Fps() : 0.0;
+            if (frameMs > 0.0)
+                std::snprintf(line, sizeof(line), "%.1f ms  %.0f fps  %ux%u", frameMs, time.Fps(), device.BackBufferWidth(), device.BackBufferHeight());
+            else
+                std::snprintf(line, sizeof(line), "%ux%u", device.BackBufferWidth(), device.BackBufferHeight());
+            overlay.Text(line);
+
+            overlay.Heading("Scenes  (1-9, 0)");
+            const char* labels[king::demo::kShotCount];
+            for (int i = 0; i < king::demo::kShotCount; ++i)
+                labels[i] = king::demo::kShots[i].label;
+            const int picked = overlay.Choice(labels, king::demo::kShotCount, pendingShot >= 0 ? pendingShot : shot, 2);
+            if (picked >= 0)
+                requestShot(picked);
+
+            demo->BuildUi(scene, overlay);
+
+#ifndef __EMSCRIPTEN__
+            // The one kind of file a scene can load while running.
+            if (demo->FileExtension())
+            {
+                overlay.Heading(demo->FileKind());
+                if (overlay.Button("Open file..."))
+                {
+#ifdef _WIN32
+                    char path[MAX_PATH] = {};
+                    OPENFILENAMEA dialog{};
+                    dialog.lStructSize = sizeof(dialog);
+                    dialog.hwndOwner = window.Handle();
+                    dialog.lpstrFile = path;
+                    dialog.nMaxFile = MAX_PATH;
+                    dialog.Flags = OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR;
+                    pointerDown = false;
+                    if (GetOpenFileNameA(&dialog))
+                        demo->OpenFile(scene, path);
+#else
+                    pointerDown = false;
+                    king::platform::ShowOpenFile(window.Handle(), demo->FileKind(), demo->FileExtension());
+#endif
+                }
+            }
+#endif
+            overlay.Heading("Controls");
+            overlay.Text("WASD move, Shift run");
+            overlay.Text("Click look, Esc free");
+            overlay.Text("Arrows turn");
+            overlay.Text("H hide this panel");
+            overlay.End();
+        }
+        else
+        {
+            overlay.Begin({}, device.BackBufferWidth(), device.BackBufferHeight());
+            overlay.End();
+            overlay.Hide();
+        }
+        pointerPressed = false;
 
         // Skip rendering while minimized.
 #ifdef _WIN32
@@ -808,6 +1081,8 @@ static int RunApp(const king::demo::AppOptions& options, HINSTANCE hInstance, in
         renderSettings.shadowDebugView = EnvUInt(L"KING_SHADOW_DEBUG", 0u);
         demo->Configure(renderSettings);
         renderSystem.RenderGeometryPass(device, scene, frustum, viewProj, view, proj, primaryCamPos, cameraNearZ, cameraFarZ, renderSettings);
+        overlay.Fade(fade);
+        overlay.Render(device, showUi);
 
 #ifndef _WIN32
         ++frameIndex;
@@ -820,20 +1095,38 @@ static int RunApp(const king::demo::AppOptions& options, HINSTANCE hInstance, in
                         device.BackBufferWidth(), device.BackBufferHeight(), options.bench, ms, 1000.0 / ms);
             return false;
         }
-        if (offscreen && frameIndex >= std::max(1u, options.frames))
+        if (offscreen)
         {
-            std::vector<uint8_t> rgba;
-            int shotW = 0, shotH = 0;
-            if (!king::platform::ReadBackBuffer(rgba, shotW, shotH) || !king::platform::WritePng(options.screenshot, rgba.data(), shotW, shotH))
+            const bool shootNow = !recording && frameIndex >= std::max(1u, options.frames ? options.frames : 60u);
+            const bool recordNow = recording && frameIndex > kRecordWarmup;
+            if (shootNow || recordNow)
             {
-                std::printf("Could not write %s\n", options.screenshot.c_str());
-                exitCode = 1;
+                std::string path = options.screenshot;
+                if (recording)
+                {
+                    char name[32];
+                    std::snprintf(name, sizeof(name), "frame_%05u.png", frameIndex - kRecordWarmup - 1u);
+                    path = (std::filesystem::path(options.record) / name).string();
+                }
+                std::vector<uint8_t> rgba;
+                int shotW = 0, shotH = 0;
+                if (!king::platform::ReadBackBuffer(rgba, shotW, shotH) || !king::platform::SavePng(path, rgba.data(), shotW, shotH))
+                {
+                    std::printf("Could not write %s\n", path.c_str());
+                    exitCode = 1;
+                    return false;
+                }
+                if (shootNow)
+                {
+                    std::printf("Wrote %s (%dx%d)\n", path.c_str(), shotW, shotH);
+                    return false;
+                }
+                if (frameIndex - kRecordWarmup >= recordFrames)
+                {
+                    std::printf("Recorded %u frames (%dx%d) in %s\n", recordFrames, shotW, shotH, options.record.c_str());
+                    return false;
+                }
             }
-            else
-            {
-                std::printf("Wrote %s (%dx%d)\n", options.screenshot.c_str(), shotW, shotH);
-            }
-            return false;
         }
 #endif
 
@@ -847,7 +1140,8 @@ static int RunApp(const king::demo::AppOptions& options, HINSTANCE hInstance, in
                 LogHResult("Present(device lost)", phr);
                 LogHResult("DeviceRemovedReason", device.GetDeviceRemovedReason());
 
-                king::render::d3d11::RenderSystemD3D11::ReleaseSceneMeshBuffers(scene);
+                for (World& w : worlds)
+                    king::render::d3d11::RenderSystemD3D11::ReleaseSceneMeshBuffers(*w.scene);
                 if (!device.RecoverFromDeviceLost(window.Handle()) || !renderSystem.OnDeviceReset(device))
                 {
                     std::printf("Failed to recover from device lost. Exiting.\n");
@@ -959,7 +1253,9 @@ static int RunApp(const king::demo::AppOptions& options, HINSTANCE hInstance, in
         std::printf("[StressTest] CSV written: %ls\n", stressCsvPath.c_str());
     }
 
-    king::render::d3d11::RenderSystemD3D11::ReleaseSceneMeshBuffers(scene);
+    for (World& w : worlds)
+        king::render::d3d11::RenderSystemD3D11::ReleaseSceneMeshBuffers(*w.scene);
+    overlay.Shutdown();
     renderSystem.Shutdown();
     device.Shutdown();
     return exitCode;
@@ -992,6 +1288,8 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR commandLine, int nCmdS
     king::demo::AppOptions options;
     if (!king::demo::ParseOptions(args, options))
         return 2;
+    if (options.done)
+        return 0;
     return RunApp(options, hInstance, nCmdShow);
 }
 #else
@@ -1000,6 +1298,8 @@ int main(int argc, char** argv)
     king::demo::AppOptions options;
     if (!king::demo::ParseOptions(std::vector<std::string>(argv + 1, argv + argc), options))
         return 2;
+    if (options.done)
+        return 0;
     return RunApp(options, nullptr, 0);
 }
 #endif

@@ -26,7 +26,7 @@ const uint8_t kFont[95][5] = {
     {0x7F,0x20,0x18,0x20,0x7F},{0x63,0x14,0x08,0x14,0x63},{0x03,0x04,0x78,0x04,0x03},{0x61,0x51,0x49,0x45,0x43},{0x00,0x00,0x7F,0x41,0x41},
     {0x02,0x04,0x08,0x10,0x20},{0x41,0x41,0x7F,0x00,0x00},{0x04,0x02,0x01,0x02,0x04},{0x40,0x40,0x40,0x40,0x40},{0x00,0x01,0x02,0x04,0x00},
     {0x20,0x54,0x54,0x54,0x78},{0x7F,0x48,0x44,0x44,0x38},{0x38,0x44,0x44,0x44,0x20},{0x38,0x44,0x44,0x48,0x7F},{0x38,0x54,0x54,0x54,0x18},
-    {0x08,0x7E,0x09,0x01,0x02},{0x08,0x14,0x54,0x54,0x3C},{0x7F,0x08,0x04,0x04,0x78},{0x00,0x44,0x7D,0x40,0x00},{0x20,0x40,0x44,0x3D,0x00},
+    {0x08,0x7E,0x09,0x01,0x02},{0x0C,0x52,0x52,0x52,0x3E},{0x7F,0x08,0x04,0x04,0x78},{0x00,0x44,0x7D,0x40,0x00},{0x20,0x40,0x44,0x3D,0x00},
     {0x00,0x7F,0x10,0x28,0x44},{0x00,0x41,0x7F,0x40,0x00},{0x7C,0x04,0x18,0x04,0x78},{0x7C,0x08,0x04,0x04,0x78},{0x38,0x44,0x44,0x44,0x38},
     {0x7C,0x14,0x14,0x14,0x08},{0x08,0x14,0x14,0x18,0x7C},{0x7C,0x08,0x04,0x04,0x08},{0x48,0x54,0x54,0x54,0x20},{0x04,0x3F,0x44,0x40,0x20},
     {0x3C,0x40,0x40,0x20,0x7C},{0x1C,0x20,0x40,0x20,0x1C},{0x3C,0x40,0x30,0x40,0x3C},{0x44,0x28,0x10,0x28,0x44},{0x0C,0x50,0x50,0x50,0x3C},
@@ -58,10 +58,11 @@ bool Overlay::Initialize(render::d3d11::RenderDeviceD3D11& device, const std::ws
 {
     Shutdown();
     ID3D11Device* d = device.Device();
+    king::ShaderCache shaders(d);
     king::CompiledShader vs, ps;
     std::string error;
-    if (!mShaders.CompileVSFromFile(shaderPath.c_str(), "VSMain", {}, vs, &error) ||
-        !mShaders.CompilePSFromFile(shaderPath.c_str(), "PSMain", {}, ps, &error))
+    if (!shaders.CompileVSFromFile(shaderPath.c_str(), "VSMain", {}, vs, &error) ||
+        !shaders.CompilePSFromFile(shaderPath.c_str(), "PSMain", {}, ps, &error))
     {
         std::printf("Overlay: %s\n", error.c_str());
         return false;
@@ -191,7 +192,9 @@ void Overlay::Begin(const Pointer& pointer, uint32_t width, uint32_t height)
     mScreenHeight = (float)std::max(height, 1u);
     mX = 8.0f * mScale;
     mY = 8.0f * mScale;
-    mWidth = 150.0f * mScale;
+    mWidth = 176.0f * mScale;
+    mColumns = 1;
+    mColumn = 0;
     mWidget = 0;
     mVertices.clear();
     Quad(0, 0, 0, 0, 0);      // full screen fade, sized in Render
@@ -211,27 +214,51 @@ void Overlay::Text(const char* text)
     mY += 9.5f * mScale;
 }
 
+void Overlay::Columns(int columns)
+{
+    if (mColumn > 0)
+        mY += mRowHeight;
+    mColumns = std::max(columns, 1);
+    mColumn = 0;
+}
+
+void Overlay::Cell(float height, float gap, float& x, float& y, float& width)
+{
+    const float between = 2.0f * mScale;
+    width = (mWidth - between * (float)(mColumns - 1)) / (float)mColumns;
+    x = mX + (width + between) * (float)mColumn;
+    y = mY;
+    mRowHeight = height + gap;
+    if (++mColumn >= mColumns)
+    {
+        mColumn = 0;
+        mY += mRowHeight;
+    }
+}
+
 bool Overlay::Button(const char* label)
 {
+    float x, y, w;
     const float h = 12.0f * mScale;
-    const bool over = Hit(mX, mY, mWidth, h);
-    Quad(mX, mY, mWidth, h, over ? kHover : kControl);
-    Write(mX + 4.0f * mScale, mY + 2.5f * mScale, label, kInk);
-    mY += h + 2.0f * mScale;
+    Cell(h, 2.0f * mScale, x, y, w);
+    const bool over = Hit(x, y, w, h);
+    Quad(x, y, w, h, over ? kHover : kControl);
+    Write(x + 4.0f * mScale, y + 2.5f * mScale, label, kInk);
     return over && mClicked;
 }
 
 bool Overlay::Toggle(const char* label, bool& value)
 {
+    float x, y, w;
     const float h = 10.0f * mScale;
-    const bool over = Hit(mX, mY, mWidth, h);
+    Cell(h, 0.0f, x, y, w);
+    const bool over = Hit(x, y, w, h);
     if (over)
-        Quad(mX, mY, mWidth, h, kHover);
-    Quad(mX + 2.0f * mScale, mY + 1.5f * mScale, 7.0f * mScale, 7.0f * mScale, kControl);
+        Quad(x, y, w, h, kHover);
+    Quad(x + 2.0f * mScale, y + 1.5f * mScale, 7.0f * mScale, 7.0f * mScale, kControl);
     if (value)
-        Quad(mX + 3.5f * mScale, mY + 3.0f * mScale, 4.0f * mScale, 4.0f * mScale, kAccent);
-    Write(mX + 13.0f * mScale, mY + 1.5f * mScale, label, value ? kInk : kDim);
-    mY += h;
+        Quad(x + 3.5f * mScale, y + 3.0f * mScale, 4.0f * mScale, 4.0f * mScale, kAccent);
+    Write(x + 12.0f * mScale, y + 1.5f * mScale, label, value ? kInk : kDim);
     if (!(over && mClicked))
         return false;
     value = !value;
@@ -240,8 +267,11 @@ bool Overlay::Toggle(const char* label, bool& value)
 
 bool Overlay::Slider(const char* label, float& value, float lo, float hi)
 {
-    Write(mX, mY, label, kInk);
-    mY += 10.0f * mScale;
+    if (*label)
+    {
+        Write(mX, mY, label, kInk);
+        mY += 10.0f * mScale;
+    }
     const int id = mWidget++;
     const float h = 9.0f * mScale;
     if (mClicked && Hit(mX, mY, mWidth, h))
@@ -261,21 +291,22 @@ bool Overlay::Slider(const char* label, float& value, float lo, float hi)
     return changed;
 }
 
-int Overlay::Choice(const char* const* names, int count, int selected)
+int Overlay::Choice(const char* const* names, int count, int selected, int columns)
 {
-    const float h = 12.0f * mScale, gap = 2.0f * mScale;
-    const float w = (mWidth - gap * (float)(count - 1)) / (float)count;
+    Columns(columns > 0 ? columns : count);
     int clicked = -1;
     for (int i = 0; i < count; ++i)
     {
-        const float x = mX + (w + gap) * (float)i;
-        const bool over = Hit(x, mY, w, h);
-        Quad(x, mY, w, h, i == selected ? kAccent : over ? kHover : kControl);
-        Write(x + (w - (float)std::strlen(names[i]) * 6.0f * mScale + mScale) * 0.5f, mY + 2.5f * mScale, names[i], kInk);
+        float x, y, w;
+        const float h = 12.0f * mScale;
+        Cell(h, 2.0f * mScale, x, y, w);
+        const bool over = Hit(x, y, w, h);
+        Quad(x, y, w, h, i == selected ? kAccent : over ? kHover : kControl);
+        Write(x + (w - (float)std::strlen(names[i]) * 6.0f * mScale + mScale) * 0.5f, y + 2.5f * mScale, names[i], kInk);
         if (over && mClicked)
             clicked = i;
     }
-    mY += h + 2.0f * mScale;
+    Columns(1);
     return clicked;
 }
 

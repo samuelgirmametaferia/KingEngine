@@ -24,13 +24,38 @@ def read_png(path):
         body = data[pos + 8:pos + 8 + n]
         if kind == b'IHDR':
             width, height = struct.unpack('>II', body[:8])
+            depth, color = body[8], body[9]
+            assert depth == 8 and color in (2, 6), 'expects 8 bit RGB or RGBA'
         elif kind == b'IDAT':
             idat += body
         pos += 12 + n
-    raw = zlib.decompress(idat)
-    stride = width * 3 + 1
-    assert all(raw[y * stride] == 0 for y in range(height)), 'expects unfiltered rows'
-    return width, height, raw
+    data = zlib.decompress(idat)
+    bpp = 3 if color == 2 else 4
+    stride = width * bpp
+    rows, previous = [], bytearray(stride)
+    for y in range(height):
+        start = y * (stride + 1)
+        kind, row = data[start], bytearray(data[start + 1:start + 1 + stride])
+        for i in range(stride):
+            left = row[i - bpp] if i >= bpp else 0
+            up = previous[i]
+            corner = previous[i - bpp] if i >= bpp else 0
+            if kind == 1:
+                add = left
+            elif kind == 2:
+                add = up
+            elif kind == 3:
+                add = (left + up) // 2
+            elif kind == 4:
+                p = left + up - corner
+                pa, pb, pc = abs(p - left), abs(p - up), abs(p - corner)
+                add = left if pa <= pb and pa <= pc else up if pb <= pc else corner
+            else:
+                add = 0
+            row[i] = (row[i] + add) & 255
+        rows.append(row)
+        previous = row
+    return width, height, bpp, rows
 
 
 def project(point, yaw, pitch):
@@ -66,7 +91,7 @@ def main():
             subprocess.run([king, '--scene', 'campus', '--size', f'{W}x{H}', '--screenshot', path, '--frames', '3',
                             '--camera', f'{EYE[0]},{EYE[1]},{EYE[2]},{yaw},{PITCH_DEG}'],
                            env=env, check=True, stdout=subprocess.DEVNULL)
-            width, height, raw = read_png(path)
+            width, height, bpp, rows = read_png(path)
             assert (width, height) == (W, H)
             for i, p in enumerate(points):
                 at = project(p, math.radians(yaw), math.radians(PITCH_DEG))
@@ -75,7 +100,7 @@ def main():
                     total = 0
                     for dy in (-1, 0, 1):
                         for dx in (-1, 0, 1):
-                            total += raw[(at[1] + dy) * (width * 3 + 1) + 1 + (at[0] + dx) * 3]
+                            total += rows[at[1] + dy][(at[0] + dx) * bpp]
                     seen[i].append((total / 9 / 255, yaw))
 
     checked = [s for s in seen if len(s) >= 3]

@@ -34,6 +34,7 @@ add_executable(King
     src/platform/gl/d3d11_gl.cpp
     src/platform/gl/d3dcompiler_gl.cpp
     src/platform/windows_compat.cpp
+    src/platform/image_io.cpp
 )
 
 # src/platform/include stands in for the Windows SDK headers.
@@ -62,12 +63,19 @@ if (EMSCRIPTEN)
         -sENVIRONMENT=web
         -sEXIT_RUNTIME=0
         -sSTACK_SIZE=1MB
+        # The browser decodes the pictures as the files are preloaded.
+        --use-preload-plugins
+        "SHELL:--preload-file ${CMAKE_CURRENT_SOURCE_DIR}/assets/campus@/assets/campus"
     )
 else()
     find_package(SDL3 REQUIRED CONFIG)
     find_library(OPENGL_FRAMEWORK OpenGL REQUIRED)
     target_sources(King PRIVATE src/platform/window_sdl.cpp)
     target_link_libraries(King PRIVATE SDL3::SDL3 ${OPENGL_FRAMEWORK})
+    if (APPLE)
+        # Picture decoding and PNG writing.
+        target_link_libraries(King PRIVATE "-framework ImageIO" "-framework CoreGraphics" "-framework CoreFoundation")
+    endif()
 endif()
 
 add_executable(test_dxmath EXCLUDE_FROM_ALL tests/test_dxmath.cpp)

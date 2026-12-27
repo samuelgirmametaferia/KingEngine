@@ -30,8 +30,6 @@ struct SceneOptions
     // From the command line.
     std::string quality;    // low, medium or high; empty picks the platform default
     std::string off;        // comma separated effect names to start switched off
-    bool fixedCamera = false; // --camera was given: hold it until the user moves
-    bool fly = false;       // start the fly-through
 };
 
 class DemoScene
@@ -56,6 +54,10 @@ public:
     virtual void ConstrainCamera(Float3&) const {}
 
     virtual float MoveSpeed(bool fast) const { return fast ? 10.0f : 4.0f; }
+
+    // Switches to a shot's time of day and camera behaviour. The app has already
+    // moved the camera if the shot places it; `hold` keeps it where it was put.
+    virtual void ApplyShot(Scene&, float /*hour*/, bool /*fly*/, bool /*hold*/) {}
 
     // Adds this scene's controls to the overlay.
     virtual void BuildUi(Scene&, ui::Overlay&) {}
