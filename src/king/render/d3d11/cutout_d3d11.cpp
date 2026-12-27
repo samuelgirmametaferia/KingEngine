@@ -163,7 +163,12 @@ bool CutoutD3D11::Initialize(ID3D11Device* d, ShaderCache& cache, const std::wst
     sd.MaxAnisotropy = 4;
     sd.MaxLOD = D3D11_FLOAT32_MAX;
     d->CreateSamplerState(&sd, &mSampler);
-    return mVS && mVSShadow && mLayout && mTwoSided && mTwoSidedScissored && mSampler;
+    D3D11_DEPTH_STENCIL_DESC dd{};
+    dd.DepthEnable = TRUE;
+    dd.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO;
+    dd.DepthFunc = D3D11_COMPARISON_EQUAL;
+    d->CreateDepthStencilState(&dd, &mSameDepth);
+    return mSameDepth && mVS && mVSShadow && mLayout && mTwoSided && mTwoSidedScissored && mSampler;
 }
 
 void CutoutD3D11::Shutdown()
@@ -178,6 +183,7 @@ void CutoutD3D11::Shutdown()
     Release(mTwoSided);
     Release(mTwoSidedScissored);
     Release(mSampler);
+    Release(mSameDepth);
     Release(mAtlas);
     mAtlasPath.clear();
 }

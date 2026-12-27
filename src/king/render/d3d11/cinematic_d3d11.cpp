@@ -649,8 +649,10 @@ void CinematicD3D11::Render(RenderDeviceD3D11& device, const CinematicSettings& 
     {
         frame.cutout->Bind(ctx, frame.cutout->Vertex(), frame.cutout->Lit());
         ctx->RSSetState(frame.cutout->TwoSided());
+        ctx->OMSetDepthStencilState(frame.cutout->SameDepth(), 0);
         frame.drawCutouts();
         ctx->RSSetState(device.RS());
+        ctx->OMSetDepthStencilState(mDepthEqual, 0);
     }
     // Grass is left out of the prepass: occlusion then comes from the ground under
     // it, which is steady, and blades still write depth for everything that follows.

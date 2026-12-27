@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Turns a downloaded glTF model into the small .kmesh files the campus loads.
 
-The engine has no texture coordinates on meshes, so each model is split into parts that
+Most meshes in the engine have no texture coordinates, so a model is split into parts that
 share a material: colour is averaged from the scan's own colour map, and surfaces that
-have a campus material (wood, iron, leaf, bark) use that.
+have a campus material (wood, iron, leaf, bark) use that. Leaf cards are the exception:
+they keep their coordinates and are cut out of the atlas by the engine.
 
 Usage: convert_model.py RECIPE MODELS_DIR OUT_DIR
 """
@@ -92,39 +93,6 @@ def weld(pos, nrm, tris, cell):
     return p[used], q[used], t.reshape(-1, 3)
 
 
-def islands(tris, count):
-    """Labels each triangle with the connected piece (a leaf, a stem) it belongs to."""
-    parent = np.arange(count)
-    while True:
-        low = parent[tris].min(1)
-        before = parent.copy()
-        for k in range(3):
-            np.minimum.at(parent, tris[:, k], low)
-        parent = parent[parent]
-        if np.array_equal(parent, before):
-            break
-    return np.unique(parent[tris[:, 0]], return_inverse=True)[1].ravel()
-
-
-def thin(pos, nrm, tris, label, keep, rng):
-    """Keeps a share of the leaves and enlarges them so the plant covers as much as before."""
-    pieces = label.max() + 1
-    chosen = rng.random(pieces) < keep
-    pos = pos.copy()
-    centre = np.zeros((pieces, 3))
-    total = np.zeros(pieces)
-    for k in range(3):
-        np.add.at(centre, label, pos[tris[:, k]])
-        np.add.at(total, label, 1)
-    centre /= total[:, None]
-    owner = np.zeros(len(pos), np.int64)
-    owner[tris.ravel()] = np.repeat(label, 3)
-    pos = centre[owner] + (pos - centre[owner]) / np.sqrt(keep)
-    t = tris[chosen[label]]
-    used, t = np.unique(t, return_inverse=True)
-    return pos[used], nrm[used], t.reshape(-1, 3)
-
-
 def write(path, levels):
     """levels: lists of parts (slot, colour, positions, normals, triangles), and for leaf
     cards a sixth entry: texture u and v, light and hue of each vertex, all 0 to 1."""
@@ -148,14 +116,6 @@ def write(path, levels):
                 for values in extra:
                     f.write(np.round(np.clip(values, 0, 1) * 65535).astype("<u2").tobytes())
                 f.write(tris.astype("<u2").tobytes())
-
-
-def colours(gltf, material, uv, tris):
-    image = gltf.colour_map(material)
-    if image is None:
-        return np.full((len(tris), 3), 0.2)
-    c = np.mod(uv[tris].mean(1), 1.0)
-    return image[(c[:, 1] * (TEX - 1)).astype(int), (c[:, 0] * (TEX - 1)).astype(int)]
 
 
 def bench(models, out):
@@ -194,60 +154,42 @@ def bench(models, out):
     print("bench", [sum(len(p[4]) for p in l) for l in levels])
 
 
-def foliage(models, out, asset, nodes, name, budgets):
-    """A plant made of real leaf and twig geometry: split by scanned colour, thinned by level."""
-    g = Gltf(os.path.join(models, asset, asset + "_1k.gltf"))
-    rng = np.random.default_rng(5)
-    plants = [g.node(node)[0] for node in nodes]
-    for index in range(len(nodes)):
-        material = plants[0][0]
-        members = []
-        base = 0
-        for k in range(7):
-            _, p, n, u, t = plants[(index + k) % len(plants)]
-            p = p - np.array([(p[:, 0].min() + p[:, 0].max()) / 2, p[:, 1].min(), (p[:, 2].min() + p[:, 2].max()) / 2], np.float32)
-            angle = rng.uniform(0, 2 * np.pi)
-            turn = np.array([[np.cos(angle), 0, np.sin(angle)], [0, 1, 0], [-np.sin(angle), 0, np.cos(angle)]], np.float32)
-            away = 0.0 if k == 0 else 0.42
-            offset = np.array([np.cos(k * 1.05) * away, 0, np.sin(k * 1.05) * away], np.float32)
-            height = rng.uniform(0.75, 1.0) * 1.1 / max(p[:, 1].max(), 0.5)
-            members.append(((p * min(height, 1.0)) @ turn.T + offset, n @ turn.T, u, t + base))
-            base += len(p)
-        pos, nrm, uv, tris = (np.concatenate([m[i] for m in members]).astype(np.float32 if i < 3 else np.int64) for i in range(4))
-        pos = pos - np.array([(pos[:, 0].min() + pos[:, 0].max()) / 2, 0, (pos[:, 2].min() + pos[:, 2].max()) / 2], np.float32)
-        pos[:, 1] -= pos[:, 1].min()
-        label = islands(tris, len(pos))
-        sample = colours(g, material, uv, tris)
-        pieces = label.max() + 1
-        mean = np.zeros((pieces, 3))
-        np.add.at(mean, label, sample)
-        mean /= np.bincount(label)[:, None]
-        # Three colour groups: twigs (redder than green), darker leaves and paler leaves.
-        wood = mean[:, 0] > mean[:, 1] * 1.08
-        light = mean[:, 1] > np.median(mean[~wood, 1]) if (~wood).any() else wood
-        group = np.where(wood, 0, np.where(light, 2, 1))
+def shrubs(out):
+    """Low shrubs made of leaf cards from the oak atlas (see the oak recipe)."""
+    # Leafy rectangles of the atlas, as fractions of its side: left, top, right, bottom.
+    patches = np.array([(90, 40, 250, 200), (130, 200, 260, 360), (360, 90, 480, 200), (830, 480, 990, 600),
+                        (600, 470, 760, 570), (230, 500, 360, 640), (90, 860, 250, 980), (750, 800, 890, 940)]) / 1024.0
+    for variant in range(4):
         levels = []
-        for budget in budgets:
-            keep = min(1.0, budget / len(tris))
-            parts = []
-            for k in range(3):
-                pick = group[label] == k
-                if not pick.any():
-                    continue
-                used, t = np.unique(tris[pick], return_inverse=True)
-                p, n, t = pos[used], nrm[used], t.reshape(-1, 3)
-                if keep < 1.0:
-                    p, n, t = thin(p, n, t, islands(t, len(p)), keep, rng)
-                colour = mean[group == k].mean(0)
-                # Leaves are seen from both sides.
-                p2 = np.concatenate([p, p])
-                n2 = np.concatenate([n, n])
-                t2 = np.concatenate([t, t[:, ::-1] + len(p)])
-                parts.append((BARK if k == 0 else LEAF, tuple(colour), p2, n2, t2))
-            levels.append(parts)
-        write(os.path.join(out, f"{name}{index}.kmesh"), levels)
-        print(name, index, [sum(len(p[4]) for p in l) for l in levels], "height %.2f" % pos[:, 1].max(),
-              "colours", [tuple(np.round(p[1], 3)) for p in levels[0]])
+        for count, size in ((170, 0.34), (70, 0.50), (26, 0.76)):
+            rng = np.random.default_rng(71 + variant)
+            direction = rng.normal(0, 1, (count, 3))
+            direction[:, 1] = np.abs(direction[:, 1])
+            direction /= np.linalg.norm(direction, axis=1, keepdims=True)
+            reach = rng.uniform(0.3, 1.0, count) ** 0.5
+            radius = np.array([0.66, 0.78, 0.66]) * rng.uniform(0.85, 1.1)
+            centre = direction * radius * reach[:, None] + np.array([0, 0.12, 0])
+            face = direction + rng.normal(0, 0.6, (count, 3))
+            face /= np.linalg.norm(face, axis=1, keepdims=True)
+            along = np.cross(face, rng.normal(0, 1, (count, 3)))
+            along /= np.linalg.norm(along, axis=1, keepdims=True)
+            across = np.cross(face, along)
+            half = size / 2 * rng.uniform(0.75, 1.2, (count, 1))
+            pos = np.stack([centre + (along * u + across * v) * half for u, v in ((-1, -1), (1, -1), (1, 1), (-1, 1))], 1).reshape(-1, 3)
+            pos[:, 1] = np.maximum(pos[:, 1], 0.01)
+            normal = (pos - np.array([0, 0.1, 0])) / radius ** 2
+            normal /= np.maximum(np.linalg.norm(normal, axis=1, keepdims=True), 1e-9)
+            normal += np.array([0, 0.4, 0])
+            normal /= np.linalg.norm(normal, axis=1, keepdims=True)
+            box = patches[rng.integers(0, len(patches), count)]
+            uv = np.stack([box[:, [0, 1]], box[:, [2, 1]], box[:, [2, 3]], box[:, [0, 3]]], 1)
+            light = np.clip(0.55 + 0.6 * reach * (0.5 + 0.5 * direction[:, 1]) + rng.uniform(-0.12, 0.12, count), 0.2, 1.4)
+            shade = np.stack([light / 2, rng.random(count) * 0.8], 1)
+            card = np.concatenate([uv, np.repeat(shade[:, None], 4, 1)], 2).reshape(-1, 4)
+            tris = (np.arange(count)[:, None, None] * 4 + np.array([[0, 1, 2], [0, 2, 3]])).reshape(-1, 3)
+            levels.append([(CARD, (1.0, 1.0, 1.0), pos, normal, tris, card)])
+        write(os.path.join(out, f"shrub{variant}.kmesh"), levels)
+    print("shrubs written")
 
 
 class Glb(Gltf):
@@ -397,4 +339,4 @@ if __name__ == "__main__":
     elif recipe == "bench":
         bench(models, out)
     elif recipe == "shrubs":
-        foliage(models, out, "shrub_02", ["shrub_02_a", "shrub_02_b", "shrub_02_c", "shrub_02_d"], "shrub", [26000, 6000, 1500])
+        shrubs(out)
