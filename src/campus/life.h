@@ -9,7 +9,11 @@
 namespace king::campus
 {
 
-void MakeCar(MeshData& paint, MeshData& glass, MeshData& dark, MeshData& head, MeshData& tail);
+constexpr float kRoadY = 0.125f; // top of the carriageway, where tyres stand
+
+// One car, split by material, in the order of Campus::carMeshes.
+struct CarMeshes { MeshData paint, glass, dark, head, tail, rim, plate; };
+void MakeCar(CarMeshes& car, int style, int detail); // style < kCarStyles; detail 0 near to 2 far
 void MakeBoat(MeshData& hull, MeshData& sail, MeshData& rig);
 void MakeSwarm(MeshData& moths, uint32_t seed);
 void MakeGull(MeshData& body);

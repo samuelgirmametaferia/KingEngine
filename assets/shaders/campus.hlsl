@@ -515,9 +515,12 @@ static Surf MakeSurface(int id, float3 p, float3 n, float3 tint, float rough, fl
     }
     else if (id == M_ROAD)
     {
-        s.albedo = float3(0.050f, 0.050f, 0.055f) * (0.8f + 0.5f * NoiseAA(p, 9.0f, fw));
-        float lane = LineAA(abs(p.z + 88.0f) , 0.12f, fw) * step(0.5f, frac(p.x / 7.0f));
-        s.albedo = lerp(s.albedo, float3(0.55f, 0.45f, 0.12f), lane);
+        s.albedo = float3(0.085f, 0.083f, 0.080f) * (0.8f + 0.4f * NoiseAA(p, 9.0f, fw));
+        // Older repairs in darker patches, and tar sealed cracks that wander only here
+        // and there, so no mark comes round again with the texture.
+        s.albedo = s.albedo * (1.0f - 0.22f * smoothstep(0.62f, 0.64f, Fbm4(float3(p.x * 0.09f, 3.0f, p.z * 0.35f))));
+        float crack = LineAA(abs(Fbm4(float3(p.x * 0.45f, 7.0f, p.z * 0.45f)) - 0.5f), 0.004f, fw * 0.2f);
+        s.albedo = s.albedo * (1.0f - 0.55f * crack * smoothstep(0.52f, 0.7f, Fbm4(float3(p.x * 0.07f, 11.0f, p.z * 0.07f))));
         s.rough = 0.9f;
     }
     else if (id == M_ROOF)
@@ -1466,6 +1469,12 @@ static void PbrApply(int id, float3 p, float3 n, float fw, inout Surf s)
     float3 ux = float3(float2(p.z, -p.y) * k, layer);
     float3 uy = float3(float2(p.x, p.z) * k, layer);
     float3 uz = float3(float2(p.x, -p.y) * k, layer);
+    if (id == M_ROAD)
+    {
+        // The photograph has long cracks down both sides. Take only the clean strip
+        // between them, mirrored so that it joins itself.
+        uy.x = 0.19f + 0.38f * abs(frac(p.x * 0.3f) * 2.0f - 1.0f);
+    }
 
     float3 c = gMatColor.Sample(gWrapSampler, ux).rgb * w.x + gMatColor.Sample(gWrapSampler, uy).rgb * w.y + gMatColor.Sample(gWrapSampler, uz).rgb * w.z;
     float3 mean = gMatColor.SampleLevel(gWrapSampler, float3(0.5f, 0.5f, layer), 16.0f).rgb;

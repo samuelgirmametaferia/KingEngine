@@ -182,6 +182,8 @@ public:
         merged.clear();
     }
 
+    struct Spot { float x, z, tx, tz; }; // a place on the ground and the way it faces
+    std::vector<Spot> parked, bays;
     void Solid(float x0, float z0, float x1, float z1, float y0, float y1) { campus.boxes.push_back({ x0, z0, x1, z1, y0, y1 }); }
     void Post(float x, float z, float r, float y0, float y1) { campus.posts.push_back({ x, z, r, y0, y1 }); }
     void Segment(float x0, float z0, float x1, float z1, float r, float y0, float y1) { campus.walls.push_back({ x0, z0, x1, z1, r, y0, y1 }); }
@@ -1171,6 +1173,224 @@ void Ribbon(Builder& b, const Look& look, const Outline& line, float width, floa
 
 constexpr float kLawnY = 0.035f;
 
+// Whether a point lies on a street that crosses the direction (tx, tz): kerbs and
+// painted lines stop there.
+bool OnCrossStreet(float x, float z, float tx, float tz, float margin)
+{
+    for (const survey::Road& r : survey::roads)
+    {
+        const Outline line = Points(r.line);
+        for (size_t i = 0; i + 1 < line.size(); ++i)
+        {
+            if (SegmentDistance(x, z, line[i].a, line[i].b, line[i + 1].a, line[i + 1].b) > r.width * 0.5f - margin) continue;
+            const float dx = line[i + 1].a - line[i].a, dz = line[i + 1].b - line[i].b;
+            const float l = std::sqrt(dx * dx + dz * dz);
+            if (l > 0.01f && std::fabs(dx * tx + dz * tz) / l < 0.9f) return true;
+        }
+    }
+    return false;
+}
+
+// Walks a line `offset` to one side of a street and calls fn(from, to) for each stretch
+// clear of crossing streets. Dashed lines give a dash length and a period.
+template <class Fn>
+void Along(const Outline& line, float offset, float dash, float period, Fn&& fn, const std::vector<Builder::Spot>* gaps = nullptr)
+{
+    float phase = 0.0f;
+    for (size_t i = 0; i + 1 < line.size(); ++i)
+    {
+        const float dx = line[i + 1].a - line[i].a, dz = line[i + 1].b - line[i].b, l = std::sqrt(dx * dx + dz * dz);
+        if (l < 0.05f) continue;
+        const float tx = dx / l, tz = dz / l, ox = line[i].a - tz * offset, oz = line[i].b + tx * offset;
+        float start = -1.0f;
+        for (float s = 0.0f;; s += 0.5f)
+        {
+            const float at = min(s, l);
+            const bool painted = period <= 0.0f || std::fmod(phase + at, period) < dash;
+            const float x = ox + tx * at, z = oz + tz * at;
+            bool open = painted && !OnCrossStreet(x, z, tx, tz, 0.3f);
+            if (open && gaps)
+                for (const Builder::Spot& g : *gaps)
+                    open = open && (std::fabs((x - g.x) * g.tx + (z - g.z) * g.tz) > 2.9f || std::fabs((z - g.z) * g.tx - (x - g.x) * g.tz) > 1.4f);
+            if (open && start < 0.0f) start = at;
+            // Long runs are cut so that each piece stays in a nearby batch.
+            if (start >= 0.0f && (!open || at >= l || at - start > 16.0f))
+            {
+                if (at - start > 0.2f) fn(V3(ox + tx * start, 0, oz + tz * start), V3(ox + tx * at, 0, oz + tz * at));
+                start = open && at < l ? at : -1.0f;
+            }
+            if (s >= l) break;
+        }
+        phase += l;
+    }
+}
+
+void Strip(MeshData& m, V3 a, V3 c, float width, float y)
+{
+    const V3 t = normalize(c - a);
+    const V3 side(-t.z * width * 0.5f, 0, t.x * width * 0.5f);
+    const V3 up(0, y, 0);
+    m.Quad(a - side + up, c - side + up, c + side + up, a + side + up, { 0, 1, 0 });
+}
+
+bool NearPath(float x, float z, float reach)
+{
+    for (const survey::Path& p : survey::paths)
+    {
+        const Outline line = Points(p.line);
+        for (size_t i = 0; i + 1 < line.size(); ++i)
+            if (SegmentDistance(x, z, line[i].a, line[i].b, line[i + 1].a, line[i + 1].b) < p.width * 0.5f + reach) return true;
+    }
+    return false;
+}
+
+// Painted lines, granite kerbs, drain grates, manhole covers, zebra crossings and
+// parking. The survey gives only centre lines and widths, so the layout follows the
+// usual practice on Memorial Drive and Massachusetts Avenue.
+void Streets(Builder& b)
+{
+    const Look white{ 22, { 0.46f, 0.46f, 0.43f }, 0.75f }, yellow{ 22, { 0.52f, 0.33f, 0.035f }, 0.75f };
+    const Look iron{ M_METAL, { 0.035f, 0.032f, 0.030f }, 0.55f }, hole{ 22, { 0.006f, 0.006f, 0.006f }, 0.9f };
+    const Look asphalt{ M_ROAD, { 0.075f, 0.074f, 0.072f }, 0.9f };
+    std::vector<V3> crossings;
+    Rng rng{ 77u };
+
+    for (const survey::Road& r : survey::roads)
+    {
+        if (!r.traffic || r.width < 6.0f) continue;
+        const Outline line = Points(r.line);
+        const float half = r.width * 0.5f;
+        auto paint = [&](const Look& look, float offset, float width, float dash, float period) {
+            Along(line, offset, dash, period, [&](V3 a, V3 c) { Strip(b.Static(look, a.x, a.z), a, c, width, 0.135f); });
+        };
+        // Offsets are positive to the left of the direction the points are listed in.
+        if (r.oneWay)
+        {
+            paint(yellow, half - 0.3f, 0.12f, 0, 0);
+            paint(white, -(half - 0.3f), 0.12f, 0, 0);
+            paint(white, 0.0f, 0.12f, 3.0f, 9.0f);
+        }
+        else
+        {
+            paint(yellow, 0.11f, 0.11f, 0, 0);
+            paint(yellow, -0.11f, 0.11f, 0, 0);
+            for (float s : { -1.0f, 1.0f })
+            {
+                if (r.width > 11.0f) paint(white, s * (half - 2.35f), 0.12f, 0, 0); // parking and cycle lane
+                else paint(white, s * (half - 0.3f), 0.12f, 0, 0);
+            }
+        }
+
+        // Parking. Wide avenues park inside the painted line; the river road has a bay
+        // on its campus side wherever no path or tree is in the way.
+        const bool avenue = !r.oneWay && r.width > 11.0f;
+        const bool river = r.oneWay && r.width < 8.0f && line[0].b < -105.0f && line[0].b > -160.0f;
+        if (avenue || river)
+        for (size_t i = 0; i + 1 < line.size(); ++i)
+        {
+            const float dx = line[i + 1].a - line[i].a, dz = line[i + 1].b - line[i].b, l = std::sqrt(dx * dx + dz * dz);
+            if (l < 8.0f) continue;
+            const V3 t(dx / l, 0, dz / l), n(-t.z, 0, t.x), from(line[i].a, 0, line[i].b);
+            for (float side : { -1.0f, 1.0f })
+            {
+                if (river && side * n.z < 0.0f) continue;
+                const float offset = side * (avenue ? half - 1.15f : half + 1.3f);
+                for (float d = 4.0f; d < l - 3.0f; d += 5.8f)
+                {
+                    const V3 c = from + t * d + n * offset;
+                    if (OnCrossStreet(c.x, c.z, t.x, t.z, -3.0f)) continue;
+                    bool blocked = false;
+                    for (const V3& q : crossings) blocked = blocked || (std::fabs(q.x - c.x) < 6.0f && std::fabs(q.z - c.z) < 8.0f);
+                    if (river)
+                    {
+                        for (float e : { -2.4f, 0.0f, 2.4f }) blocked = blocked || NearPath(c.x + t.x * e, c.z + t.z * e, 1.0f);
+                        for (const survey::Point& tree : survey::trees)
+                            blocked = blocked || (std::fabs(tree.x - c.x) < 2.8f && std::fabs(tree.z - c.z) < 1.8f);
+                        if (blocked) continue;
+                        Strip(b.Static(asphalt, c.x, c.z), c - t * 2.9f, c + t * 2.9f, 2.7f, 0.123f);
+                        b.bays.push_back({ c.x, c.z, t.x, t.z });
+                        Strip(b.Static(white, c.x, c.z), c - t * 2.9f - n * (side * 1.15f), c - t * 2.9f + n * (side * 1.15f), 0.1f, 0.135f);
+                        // Kerb behind the bay.
+                        const V3 back = c + n * (side * 1.34f);
+                        b.Static(kGranite, back.x, back.z).Tube({ back - t * 2.9f + V3(0, 0.12f, 0), back + t * 2.9f + V3(0, 0.12f, 0) }, { 0.1f, 0.1f }, 4);
+                    }
+                    if (blocked || rng.F() > 0.62f) continue;
+                    // Cars face the way the traffic beside them runs.
+                    const float facing = r.oneWay ? 1.0f : -side;
+                    b.parked.push_back({ c.x, c.z, t.x * facing, t.z * facing });
+                }
+            }
+        }
+
+        // Kerbs: a granite upstand along both edges.
+        for (float s : { -1.0f, 1.0f })
+            Along(line, s * (half + 0.08f), 0, 0, [&](V3 a, V3 c) {
+                const V3 t = normalize(c - a), side(-t.z * 0.09f, 0, t.x * 0.09f), up(0, 0.22f, 0);
+                MeshData& m = b.Static(kGranite, a.x, a.z);
+                m.Quad(a - side + up, c - side + up, c + side + up, a + side + up, { 0, 1, 0 });
+                m.Quad(a - side, c - side, c - side + up, a - side + up, normalize(side * -1.0f));
+                m.Quad(a + side, c + side, c + side + up, a + side + up, normalize(side));
+                m.Quad(a - side, a + side, a + side + up, a - side + up, t * -1.0f);
+                m.Quad(c - side, c + side, c + side + up, c - side + up, t);
+            }, &b.bays);
+
+        // Drain grates by the kerb and covers in the lanes.
+        for (size_t i = 0; i + 1 < line.size(); ++i)
+        {
+            const float dx = line[i + 1].a - line[i].a, dz = line[i + 1].b - line[i].b, l = std::sqrt(dx * dx + dz * dz);
+            if (l < 4.0f) continue;
+            const V3 t(dx / l, 0, dz / l), n(-t.z, 0, t.x), from(line[i].a, 0, line[i].b);
+            for (float d = 9.0f; d < l; d += 27.0f)
+            {
+                const V3 c = from + t * d - n * (half - 0.27f);
+                if (OnCrossStreet(c.x, c.z, t.x, t.z, 0.0f)) continue;
+                Strip(b.Static(iron, c.x, c.z), c - t * 0.36f, c + t * 0.36f, 0.4f, 0.137f);
+                for (int k = -3; k <= 3; ++k)
+                {
+                    const V3 q = c + t * (0.092f * (float)k);
+                    Strip(b.Static(hole, q.x, q.z), q - n * 0.15f, q + n * 0.15f, 0.045f, 0.139f);
+                }
+            }
+            for (float d = rng.R(8.0f, 40.0f); d < l; d += rng.R(30.0f, 70.0f))
+            {
+                const V3 c = from + t * d + n * (rng.F() < 0.5f ? -0.22f : 0.22f) * r.width + V3(0, 0.137f, 0);
+                MeshData& m = b.Static(iron, c.x, c.z);
+                const uint32_t mid = m.Vert(c, { 0, 1, 0 });
+                for (int k = 0; k <= 20; ++k)
+                {
+                    const float a = 6.2831853f * (float)k / 20.0f;
+                    m.Vert(c + V3(std::cos(a) * 0.38f, 0, std::sin(a) * 0.38f), { 0, 1, 0 });
+                }
+                for (int k = 0; k < 20; ++k) m.Tri(mid, mid + 1 + k, mid + 2 + k);
+            }
+
+            // Zebra crossings where a footpath meets the street.
+            for (const survey::Path& p : survey::paths)
+            {
+                const Outline walk = Points(p.line);
+                for (size_t j = 0; j + 1 < walk.size(); ++j)
+                {
+                    const float ex = walk[j + 1].a - walk[j].a, ez = walk[j + 1].b - walk[j].b;
+                    const float den = dx * ez - dz * ex;
+                    if (std::fabs(den) < 0.3f * l * std::sqrt(ex * ex + ez * ez)) continue;
+                    const float ax = walk[j].a - line[i].a, az = walk[j].b - line[i].b;
+                    const float u = (ax * ez - az * ex) / den, v = (ax * dz - az * dx) / den;
+                    if (u < 0 || u > 1 || v < -0.15f || v > 1.15f) continue;
+                    const V3 at = from + t * (u * l);
+                    bool taken = false;
+                    for (const V3& q : crossings) taken = taken || (std::fabs(q.x - at.x) < 7.0f && std::fabs(q.z - at.z) < 7.0f);
+                    if (taken || OnCrossStreet(at.x, at.z, t.x, t.z, 0.0f)) continue;
+                    crossings.push_back(at);
+                    for (float w = -half + 0.7f; w < half - 0.6f; w += 1.1f)
+                        Strip(b.Static(white, at.x, at.z), at + n * w - t * 1.5f, at + n * w + t * 1.5f, 0.55f, 0.141f);
+                }
+            }
+        }
+
+
+    }
+}
+
 void Ground(Builder& b)
 {
     const Look road{ M_ROAD, { 0.05f, 0.05f, 0.055f }, 0.9f };
@@ -1199,21 +1419,8 @@ void Ground(Builder& b)
     {
         const Outline line = Points(r.line);
         Ribbon(b, road, line, r.width, 0.125f);
-        if (!r.traffic || r.width < 8.0f) continue;
-        // Dashed centre or lane line.
-        float carry = 0;
-        for (size_t i = 0; i + 1 < line.size(); ++i)
-        {
-            const float dx = line[i + 1].a - line[i].a, dz = line[i + 1].b - line[i].b, l = std::sqrt(dx * dx + dz * dz);
-            for (; carry < l - 3.0f; carry += 9.0f)
-            {
-                if (carry < 0) continue;
-                const float t0 = carry / l, t1 = (carry + 3.0f) / l;
-                Ribbon(b, mark, { { line[i].a + dx * t0, line[i].b + dz * t0 }, { line[i].a + dx * t1, line[i].b + dz * t1 } }, 0.14f, 0.15f);
-            }
-            carry -= l;
-        }
     }
+    Streets(b);
     // Reflecting pool down the middle of the court. Artistic licence: the real lawn has none.
     plane(water, -kPoolX, kPoolX, kPoolZ0, kPoolZ1, WATER_Y, 14.0f);
     MeshData& g = b.Static(kGranite, 0, 10);
@@ -1281,6 +1488,7 @@ void Ground(Builder& b)
     };
     for (const survey::Path& p : survey::paths) clear(Points(p.line), p.width);
     for (const survey::Road& r : survey::roads) clear(Points(r.line), r.width);
+    for (const Builder::Spot& s : b.bays) clear({ { s.x - s.tx * 3.0f, s.z - s.tz * 3.0f }, { s.x + s.tx * 3.0f, s.z + s.tz * 3.0f } }, 3.0f);
     stamp(-kPoolX - 1.0f, kPoolZ0 - 1.0f, kPoolX + 1.0f, kPoolZ1 + 1.0f, [&](size_t k, float, float) { map.density[k] = 0; });
 }
 
@@ -1709,14 +1917,28 @@ void Life(Builder& b)
         return e;
     };
 
-    MeshData paint, pane, dark, head, tail;
-    MakeCar(paint, pane, dark, head, tail);
-    const Entity carPaint = mesh(paint), carGlass = mesh(pane), carDark = mesh(dark), carHead = mesh(head), carTail = mesh(tail);
-    const Look colours[5] = { { 22, { 0.45f, 0.46f, 0.48f }, 0.25f }, { 22, { 0.02f, 0.02f, 0.025f }, 0.2f }, { 22, { 0.70f, 0.70f, 0.68f }, 0.3f },
-                              { 22, { 0.30f, 0.02f, 0.015f }, 0.2f }, { 22, { 0.03f, 0.09f, 0.22f }, 0.2f } };
-    const Look cabin{ 22, { 0.015f, 0.022f, 0.03f }, 0.05f }, rubber{ 22, { 0.012f, 0.012f, 0.013f }, 0.8f };
+    for (int style = 0; style < kCarStyles; ++style)
+        for (int level = 0; level < 3; ++level)
+        {
+            CarMeshes car;
+            MakeCar(car, style, level);
+            const MeshData* part[7] = { &car.paint, &car.glass, &car.dark, &car.head, &car.tail, &car.rim, &car.plate };
+            for (int i = 0; i < 7; ++i) c.carMeshes[style][level][i] = mesh(*part[i]);
+        }
+    // Body colours as most cars on the road are painted: greys and white, a few deep colours.
+    const Look colours[8] = { { 22, { 0.62f, 0.63f, 0.62f }, 0.22f }, { 22, { 0.62f, 0.63f, 0.62f }, 0.22f }, { 22, { 0.30f, 0.31f, 0.33f }, 0.2f },
+                              { 22, { 0.09f, 0.095f, 0.10f }, 0.2f }, { 22, { 0.018f, 0.019f, 0.022f }, 0.18f }, { 22, { 0.16f, 0.022f, 0.02f }, 0.2f },
+                              { 22, { 0.022f, 0.055f, 0.13f }, 0.2f }, { 22, { 0.13f, 0.16f, 0.14f }, 0.25f } };
+    const Look cabin{ 22, { 0.020f, 0.028f, 0.036f }, 0.04f }, rubber{ 22, { 0.011f, 0.011f, 0.012f }, 0.85f };
+    const Look alloy{ 22, { 0.17f, 0.175f, 0.185f }, 0.32f }, number{ 22, { 0.55f, 0.55f, 0.52f }, 0.5f };
     // The shader's lamp material lights itself at dusk. Id 23 is reserved for coloured lamps.
     const Look white{ M_LAMP, { 0.75f, 0.74f, 0.70f }, 0.2f }, red{ 23, { 0.25f, 0.01f, 0.01f }, 0.2f };
+    auto car = [&](Campus::Mover& m) {
+        m.style = (int)(r.F() * 3.999f);
+        if (m.style == 3 && r.F() < 0.6f) m.style = 2; // fewer vans
+        const Look* looks[7] = { &colours[(int)(r.F() * 7.999f)], &cabin, &rubber, &white, &red, &alloy, &number };
+        for (int i = 0; i < 7; ++i) add(m, c.carMeshes[m.style][m.level][i], *looks[i], i < 3);
+    };
     c.routes = MakeRoutes();
     for (size_t k = 0; k < c.routes.size(); ++k)
     {
@@ -1734,13 +1956,22 @@ void Life(Builder& b)
                 m.c = way ? -1.0f : 1.0f;
                 // Keep right: one side of the centre line, or one of two lanes on a one way street.
                 m.d = route.oneWay ? (i % 2 ? 0.22f : -0.22f) * route.width : 0.24f * route.width;
-                add(m, carPaint, colours[(int)(r.F() * 4.999f)]);
-                add(m, carGlass, cabin);
-                add(m, carDark, rubber);
-                add(m, carHead, white, false);
-                add(m, carTail, red, false);
+                car(m);
                 c.movers.push_back(m);
             }
+    }
+
+    // Parked cars have their lamps off.
+    const Look lensClear{ 22, { 0.42f, 0.44f, 0.46f }, 0.08f }, lensRed{ 22, { 0.14f, 0.008f, 0.006f }, 0.1f };
+    for (const Builder::Spot& spot : b.parked)
+    {
+        const int style = (int)(r.F() * 2.999f); // no parked vans
+        const Look* looks[7] = { &colours[(int)(r.F() * 7.999f)], &cabin, &rubber, &lensClear, &lensRed, &alloy, &number };
+        const float x = spot.x + r.R(-0.12f, 0.12f), z = spot.z + r.R(-0.12f, 0.12f), yaw = std::atan2(spot.tx, spot.tz);
+        for (int i = 0; i < 7; ++i)
+            Detailed(b, { c.carMeshes[style][0][i], c.carMeshes[style][1][i], c.carMeshes[style][2][i] }, *looks[i], V3(x, kRoadY, z), yaw, 1.0f, 1,
+                     28.0f, 85.0f, i < 3);
+        for (float at : { -1.45f, 0.0f, 1.45f }) b.Post(x + spot.tx * at, z + spot.tz * at, 0.95f, 0.0f, 1.7f);
     }
 
     MeshData hull, sail, rig;
@@ -2017,6 +2248,7 @@ bool Campus::Move(Float3& position, Float3 velocity, float dt)
 void Campus::Update(Scene& scene, const Float3& camera, double seconds)
 {
     clock = seconds >= 0.0 ? seconds : clock + 1.0 / 60.0;
+    eye = camera;
     Animate(*this, scene, clock);
     for (LodItem& item : lods)
     {
