@@ -198,6 +198,8 @@ size_t Run(Quality q)
     gFailures.clear();
     gChecked = 0;
     gRays = 0;
+    // Test against the most detailed meshes, the ones in place when the walker is near.
+    for (const Campus::LodItem& item : c.lods) scene.reg.renderers.TryGet(item.entity)->mesh = item.mesh[0];
     Collect(scene, c);
 
     std::unordered_set<uint64_t> seen;
