@@ -97,6 +97,8 @@ Environment BakeEnvironment(float hours, int width = 128);
 bool BakeEnvironmentFromHdr(const char* path, Environment& out, int width = 128);
 Float3 EvaluateIrradiance(const Environment& env, Float3 normal);
 
+constexpr int kCarStyles = 4;
+
 struct Campus
 {
     Quality quality = Quality::High;
@@ -147,13 +149,16 @@ struct Campus
     struct Mover
     {
         enum Kind { Car, Boat, Insects, Bird } kind;
-        Entity part[5];
+        Entity part[7];
         int parts = 0;
         int route = 0;
+        int style = 0, level = 1; // cars: body shape and detail in use
         float a = 0, b = 0, c = 0, d = 0, e = 0, f = 0; // meaning depends on the kind
     };
     std::vector<Route> routes;
     std::vector<Mover> movers;
+    Entity carMeshes[kCarStyles][3][7] = {}; // by body shape, detail and material
+    Float3 eye{};                            // where the camera was last seen
     double clock = 0;
     bool night = false;
 

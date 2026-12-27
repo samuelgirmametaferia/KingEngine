@@ -60,36 +60,226 @@ float Wrap(double v, double length)
     const double w = std::fmod(v, length);
     return (float)(w < 0 ? w + length : w);
 }
+// Proportions of a body style, in metres. The car faces +Z.
+struct CarShape
+{
+    float half, width, wheel, front, rear;   // half length, half width, wheel radius, axles
+    float screen, roofFront, roofRear, tail; // foot and top of the windscreen, top and foot of the back window
+    float bonnet, sill, deck, roof;          // heights: nose, under the windscreen, under the back window, roof
+    float pillar;                            // middle pillar
+};
+
+constexpr CarShape kCarShapes[kCarStyles] = {
+    { 2.36f, 0.91f, 0.33f, 1.45f, -1.40f, 1.00f, 0.15f, -0.90f, -1.68f, 0.76f, 0.98f, 1.05f, 1.45f, -0.30f }, // saloon
+    { 2.12f, 0.89f, 0.32f, 1.30f, -1.30f, 0.90f, 0.12f, -1.42f, -2.02f, 0.76f, 0.99f, 1.04f, 1.50f, -0.35f }, // hatchback
+    { 2.32f, 0.96f, 0.37f, 1.45f, -1.40f, 1.00f, 0.40f, -1.90f, -2.24f, 0.92f, 1.13f, 1.19f, 1.77f, -0.42f }, // sport utility
+    { 2.50f, 0.99f, 0.36f, 1.65f, -1.55f, 1.85f, 1.25f, -2.34f, -2.46f, 0.96f, 1.20f, 1.26f, 2.12f, 0.45f },  // van
+};
+
+// A smooth sheet through rows of points. Normals come from the neighbours and face
+// away from `axis` carried along z, so bands meet in a crease only where asked to.
+void Loft(MeshData& m, const std::vector<std::vector<V3>>& g, V3 axis, bool followZ = true)
+{
+    const size_t rows = g.size(), cols = g[0].size();
+    const uint32_t base = (uint32_t)m.v.size();
+    for (size_t i = 0; i < rows; ++i)
+        for (size_t j = 0; j < cols; ++j)
+        {
+            const V3 du = g[std::min(i + 1, rows - 1)][j] - g[i ? i - 1 : 0][j];
+            const V3 dv = g[i][std::min(j + 1, cols - 1)] - g[i][j ? j - 1 : 0];
+            const V3 out = g[i][j] - V3(axis.x, axis.y, followZ ? g[i][j].z : axis.z);
+            V3 n = cross(du, dv);
+            if (dot(n, n) < 1e-10f) n = out;
+            if (dot(n, out) < 0) n = n * -1.0f;
+            m.Vert(g[i][j], normalize(n));
+        }
+    for (size_t i = 0; i + 1 < rows; ++i)
+        for (size_t j = 0; j + 1 < cols; ++j)
+        {
+            const uint32_t q = base + (uint32_t)(i * cols + j);
+            m.Tri(q, q + 1, q + (uint32_t)cols + 1);
+            m.Tri(q, q + (uint32_t)cols + 1, q + (uint32_t)cols);
+        }
+}
+
+void Disc(MeshData& m, V3 centre, float side, float inner, float outer, int segments)
+{
+    for (int i = 0; i < segments; ++i)
+    {
+        const float a = kTau * (float)i / segments, b = kTau * (float)(i + 1) / segments;
+        const V3 u(0, std::sin(a), std::cos(a)), w(0, std::sin(b), std::cos(b));
+        m.Quad(centre + u * inner, centre + u * outer, centre + w * outer, centre + w * inner, { side, 0, 0 });
+    }
+}
+
+void Wheel(CarMeshes& car, float x, float z, float r, int detail)
+{
+    const float side = x < 0 ? -1.0f : 1.0f;
+    const int around = detail == 0 ? 24 : detail == 1 ? 12 : 8;
+    const V3 hub(x, r, z);
+    // Tyre: (distance from the axle, offset along it), round shouldered.
+    const P2 tyre[6] = { { r * 0.68f, -0.11f }, { r - 0.05f, -0.125f }, { r, -0.085f }, { r, 0.085f }, { r - 0.05f, 0.125f }, { r * 0.68f, 0.11f } };
+    std::vector<std::vector<V3>> g;
+    for (int i = 0; i <= around; ++i)
+    {
+        const float a = kTau * (float)i / around;
+        std::vector<V3> row;
+        for (const P2& p : tyre) row.push_back(hub + V3(p.b, std::sin(a) * p.a, std::cos(a) * p.a));
+        g.push_back(row);
+    }
+    // Loft normals face away from a line along z; a tyre's face away from its axle.
+    const uint32_t base = (uint32_t)car.dark.v.size();
+    Loft(car.dark, g, hub, false);
+    for (uint32_t k = base; k < car.dark.v.size(); ++k)
+    {
+        const V3 d = car.dark.v[k].p - hub;
+        const V3 radial = normalize(V3(0, d.y, d.z));
+        const float out = clamp(d.x / 0.125f, -1.0f, 1.0f);
+        car.dark.v[k].n = normalize(radial * (1.0f - std::fabs(out) * 0.6f) + V3(out, 0, 0));
+    }
+    const V3 face = hub + V3(side * 0.085f, 0, 0);
+    Disc(car.dark, face, side, 0.0f, r * 0.68f, around);
+    const V3 front = face + V3(side * 0.02f, 0, 0);
+    Disc(car.rim, front, side, r * 0.58f, r * 0.69f, around);
+    Disc(car.rim, front + V3(side * 0.008f, 0, 0), side, 0.0f, r * 0.19f, detail == 0 ? 12 : 6);
+    if (detail == 2) { Disc(car.rim, front, side, 0.0f, r * 0.6f, around); return; }
+    for (int i = 0; i < 5; ++i)
+    {
+        const float a = kTau * (float)i / 5.0f;
+        const V3 u(0, std::sin(a), std::cos(a)), w(0, std::cos(a), -std::sin(a));
+        car.rim.Quad(front + u * (r * 0.15f) - w * 0.035f, front + u * (r * 0.6f) - w * 0.024f,
+                     front + u * (r * 0.6f) + w * 0.024f, front + u * (r * 0.15f) + w * 0.035f, { side, 0, 0 });
+    }
+}
+
 } // namespace
 
-void MakeCar(MeshData& paint, MeshData& glass, MeshData& dark, MeshData& head, MeshData& tail)
+void MakeCar(CarMeshes& car, int style, int detail)
 {
-    // Body shell, then the glazed cabin and a painted roof. Faces +Z.
-    Extrude(paint, { { -2.25f, 0.55f }, { -2.05f, 0.32f }, { 2.0f, 0.32f }, { 2.27f, 0.52f }, { 2.22f, 0.74f }, { 1.95f, 0.84f }, { 0.95f, 0.98f }, { -1.55f, 1.02f }, { -2.18f, 0.94f } }, 0.92f, 0.07f, 0.32f, 1.02f);
-    Extrude(glass, { { 1.05f, 0.97f }, { 0.35f, 1.42f }, { -1.0f, 1.45f }, { -1.62f, 1.01f } }, 0.83f, 0.17f, 0.97f, 1.45f);
-    Extrude(paint, { { 0.40f, 1.40f }, { 0.25f, 1.49f }, { -0.95f, 1.51f }, { -1.08f, 1.43f } }, 0.68f, 0.03f, 1.40f, 1.51f);
-    for (float x : { -0.87f, 0.87f })
-        for (float z : { -1.45f, 1.45f })
+    const CarShape& c = kCarShapes[style];
+    const float L = c.half, W = c.width, R = c.wheel, arch = R + 0.07f;
+
+    // Stations along the body, closer together where it curves.
+    std::vector<float> at = { -L, -L + 0.05f, -L + 0.16f, L - 0.16f, L - 0.05f, L, c.screen, c.tail };
+    const int archSteps = detail == 0 ? 12 : detail == 1 ? 6 : 2;
+    for (float axle : { c.front, c.rear })
+        for (int i = 0; i <= archSteps; ++i) at.push_back(axle - std::cos(3.14159265f * (float)i / archSteps) * arch);
+    for (float z = -L + 0.4f; z < L - 0.3f; z += detail == 0 ? 0.3f : detail == 1 ? 0.6f : 1.4f) at.push_back(z);
+    std::sort(at.begin(), at.end());
+    at.erase(std::unique(at.begin(), at.end(), [](float a, float b) { return b - a < 0.012f; }), at.end());
+
+    auto ramp = [](float z, float z0, float y0, float z1, float y1) { return lerp(y0, y1, saturate((z - z0) / (z1 - z0))); };
+    auto top = [&](float z) {
+        if (z > L - 0.2f) return ramp(z, L - 0.2f, c.bonnet - 0.03f, L, c.bonnet - 0.2f);
+        if (z > c.screen) return ramp(z, c.screen, c.sill, L - 0.2f, c.bonnet - 0.03f);
+        if (z > c.tail) return ramp(z, c.tail, c.deck, c.screen, c.sill);
+        return ramp(z, -L, c.deck - 0.14f, -L + 0.2f, c.deck);
+    };
+    auto plan = [&](float z) { // narrows toward nose and tail
+        const float t = saturate((std::fabs(z) - (L - 0.75f)) / 0.75f);
+        return W * (1.0f - 0.16f * t * t * t);
+    };
+    auto bottom = [&](float z) {
+        float y = z > L - 0.3f ? ramp(z, L - 0.3f, 0.24f, L, 0.38f) : ramp(z, -L, 0.40f, -L + 0.35f, 0.24f);
+        for (float axle : { c.front, c.rear })
+            if (std::fabs(z - axle) < arch) y = max(y, R + std::sqrt(max(arch * arch - (z - axle) * (z - axle), 0.0f)));
+        return y;
+    };
+
+    for (float s : { -1.0f, 1.0f })
+    {
+        std::vector<std::vector<V3>> flank, shoulder, sill;
+        for (float z : at)
         {
-            const float s = x < 0 ? -1.0f : 1.0f;
-            const int n = 16;
-            for (int i = 0; i < n; ++i)
+            const float w = plan(z), y0 = bottom(z), y1 = top(z), mid = max(0.60f, y0 + 0.03f);
+            flank.push_back({ { s * w * 0.95f, y0, z }, { s * w * 0.995f, max(y0 + 0.015f, 0.42f), z }, { s * w, mid, z },
+                              { s * w * 0.975f, max(y1 - 0.11f, mid + 0.02f), z } });
+            shoulder.push_back({ flank.back().back(), { s * w * 0.93f, y1 - 0.025f, z }, { s * w * 0.62f, y1 + 0.015f, z },
+                                 { 0, y1 + 0.035f, z } });
+            sill.push_back({ flank.back().front(), { s * w * 0.7f, min(y0, 0.30f), z } });
+        }
+        Loft(car.paint, flank, { 0, 0.6f, 0 });
+        Loft(car.paint, shoulder, { 0, 0.3f, 0 });
+        Loft(car.dark, sill, { 0, 0.8f, 0 });
+        // Close the nose and the tail.
+        for (float end : { 0.0f, 1.0f })
+        {
+            const size_t i = end > 0 ? at.size() - 1 : 0;
+            const V3 n(0, 0, end > 0 ? 1.0f : -1.0f), hubline(0, 0.55f, at[i]);
+            std::vector<V3> ring(flank[i]);
+            ring.insert(ring.end(), shoulder[i].begin() + 1, shoulder[i].end());
+            ring.insert(ring.begin(), { 0, ring.front().y, at[i] });
+            for (size_t k = 0; k + 1 < ring.size(); ++k)
             {
-                const float a = kTau * (float)i / n, b = kTau * (float)(i + 1) / n;
-                const V3 pa(0, std::sin(a) * 0.34f, std::cos(a) * 0.34f), pb(0, std::sin(b) * 0.34f, std::cos(b) * 0.34f);
-                const V3 c(x, 0.34f, z), out(s * 0.11f, 0, 0);
-                dark.Quad(c - out + pa, c + out + pa, c + out + pb, c - out + pb, normalize(pa + pb));
-                const uint32_t k = dark.Vert(c + out, { s, 0, 0 });
-                dark.Vert(c + out + pa, { s, 0, 0 });
-                dark.Vert(c + out + pb, { s, 0, 0 });
-                dark.Tri(k, k + 1, k + 2);
+                const uint32_t a = car.paint.Vert(hubline, n);
+                car.paint.Vert(ring[k], n);
+                car.paint.Vert(ring[k + 1], n);
+                car.paint.Tri(a, a + 1, a + 2);
             }
         }
-    for (float x : { -0.62f, 0.62f })
-    {
-        head.Box({ x - 0.17f, 0.60f, 2.20f }, { x + 0.17f, 0.74f, 2.285f }, 63);
-        tail.Box({ x - 0.19f, 0.70f, -2.285f }, { x + 0.19f, 0.84f, -2.19f }, 63);
     }
+
+    // Greenhouse: glass all round under a painted roof, held by thin pillars.
+    struct Station { float z, h; };
+    const Station house[6] = { { c.screen, top(c.screen) }, { lerp(c.screen, c.roofFront, 0.5f), lerp(c.sill, c.roof, 0.56f) },
+                               { c.roofFront, c.roof - 0.02f }, { c.roofRear, c.roof - 0.03f },
+                               { lerp(c.roofRear, c.tail, 0.5f), lerp(c.roof, c.deck, 0.44f) }, { c.tail, top(c.tail) } };
+    const Station roofMid{ (c.roofFront + c.roofRear) * 0.5f, c.roof + 0.015f };
+    auto corner = [&](const Station& a, float s, int k) { // 0 belt, 1 cant rail, 2 roof edge, 3 crown
+        const float belt = top(a.z), t = saturate((a.h - belt) / max(c.roof - c.sill, 0.1f));
+        const float w = plan(a.z);
+        if (k == 0) return V3(s * w * 0.90f, belt, a.z);
+        if (k == 1) return V3(s * w * lerp(0.90f, 0.75f, t), max(a.h - 0.07f * t, belt), a.z);
+        if (k == 2) return V3(s * w * lerp(0.62f, 0.64f, t), max(a.h - 0.005f, belt + 0.01f), a.z);
+        return V3(0, max(a.h + 0.04f * t, belt + 0.035f), a.z);
+    };
+    for (float s : { -1.0f, 1.0f })
+    {
+        auto band = [&](MeshData& m, std::initializer_list<Station> list, int k0, int k1) {
+            std::vector<std::vector<V3>> g;
+            for (const Station& a : list)
+            {
+                std::vector<V3> row;
+                for (int k = k0; k <= k1; ++k) row.push_back(corner(a, s, k));
+                g.push_back(row);
+            }
+            Loft(m, g, { 0, 0.8f, 0 });
+        };
+        band(car.glass, { house[0], house[1], house[2], roofMid, house[3], house[4], house[5] }, 0, 1);
+        band(car.glass, { house[0], house[1], house[2] }, 1, 3);
+        band(car.paint, { house[2], roofMid, house[3] }, 1, 3);
+        band(car.glass, { house[3], house[4], house[5] }, 1, 3);
+        if (detail == 2) continue;
+        std::vector<V3> rail;
+        for (const Station& a : { house[0], house[1], house[2], roofMid, house[3], house[4], house[5] }) rail.push_back(corner(a, s * 1.005f, 1));
+        car.paint.Tube(rail, std::vector<float>(rail.size(), 0.032f), detail == 0 ? 6 : 4);
+        const Station middle{ c.pillar, c.roof - 0.02f };
+        car.dark.Tube({ corner(middle, s * 1.004f, 0), corner(middle, s * 1.004f, 1) }, { 0.04f, 0.035f }, 4);
+        // Door mirror.
+        const float y = top(c.screen) + 0.09f, x = s * (W * 0.93f + 0.1f);
+        car.paint.Box({ x - 0.085f, y - 0.035f, c.screen - 0.19f }, { x + 0.085f, y + 0.065f, c.screen - 0.1f }, 63);
+        car.dark.Box({ min(x, s * W * 0.9f), y - 0.04f, c.screen - 0.17f }, { max(x, s * W * 0.9f), y - 0.01f, c.screen - 0.12f }, 63);
+    }
+
+    // Floor and wheel wells, so nothing is seen through the arches.
+    car.dark.Box({ -W * 0.6f, 0.26f, -L + 0.3f }, { W * 0.6f, R * 2.0f + 0.05f, L - 0.3f }, 63);
+    for (float x : { -1.0f, 1.0f })
+        for (float z : { c.front, c.rear }) Wheel(car, x * (W - 0.145f), z, R, detail);
+
+    const float nose = plan(L), back = plan(-L);
+    car.dark.Box({ -nose * 0.42f, 0.42f, L - 0.02f }, { nose * 0.42f, c.bonnet - 0.3f, L + 0.012f }, 63);
+    car.dark.Box({ -nose * 0.9f, 0.34f, L - 0.06f }, { nose * 0.9f, 0.42f, L + 0.015f }, 63);
+    car.dark.Box({ -back * 0.9f, 0.38f, -L - 0.015f }, { back * 0.9f, 0.52f, -L + 0.06f }, 63);
+    for (float s : { -1.0f, 1.0f })
+    {
+        const float x = s * nose * 0.68f, y = c.bonnet - 0.29f;
+        car.head.Box({ x - 0.17f, y, L - 0.08f }, { x + 0.17f, y + 0.07f, L + 0.008f }, 63);
+        const float tx = s * back * 0.74f, ty = c.deck - 0.33f;
+        car.tail.Box({ tx - 0.15f, ty, -L - 0.008f }, { tx + 0.15f, ty + 0.11f, -L + 0.07f }, 63);
+    }
+    // Plates front and back.
+    car.plate.Box({ -0.155f, 0.44f, -L - 0.022f }, { 0.155f, 0.595f, -L - 0.012f }, 63);
+    car.plate.Box({ -0.155f, 0.43f, L + 0.01f }, { 0.155f, 0.575f, L + 0.022f }, 63);
 }
 
 void MakeBoat(MeshData& hull, MeshData& sail, MeshData& rig)
@@ -214,7 +404,7 @@ std::vector<Campus::Route> MakeRoutes()
 void Animate(Campus& c, Scene& scene, double seconds)
 {
     c.traffic.clear();
-    for (const Campus::Mover& m : c.movers)
+    for (Campus::Mover& m : c.movers)
     {
         V3 p;
         float yaw = 0, roll = 0;
@@ -230,11 +420,21 @@ void Animate(Campus& c, Scene& scene, double seconds)
             const V3 way = normalize(ahead - behind);
             const V3 right(way.z, 0, -way.x);
             p = Along(route, s) + right * m.d;
+            p.y = kRoadY;
             yaw = std::atan2(way.x, way.z);
             const float grown = saturate(min(run, length - run) / 10.0f); // no popping at the ends
             scale = V3(grown, grown, grown);
             if (grown > 0.5f && std::fabs(p.x) < 106 && p.z > -178 && p.z < 140)
                 for (float at : { -1.45f, 0.0f, 1.45f }) c.traffic.push_back({ p.x + way.x * at, p.z + way.z * at, 0.95f, 0.0f, 1.7f });
+            // Detail follows the eye, with a margin so it does not flicker at a boundary.
+            const float dx = p.x - c.eye.x, dz = p.z - c.eye.z, d = std::sqrt(dx * dx + dz * dz);
+            const int level = d < 28.0f ? 0 : d < 31.0f ? std::min(m.level, 1) : d < 85.0f ? 1 : d < 92.0f ? std::max(1, m.level) : 2;
+            if (level != m.level)
+            {
+                m.level = level;
+                for (int i = 0; i < m.parts; ++i)
+                    if (MeshRenderer* r = scene.reg.renderers.TryGet(m.part[i])) r->mesh = c.carMeshes[m.style][level][i];
+            }
         }
         else if (m.kind == Campus::Mover::Boat)
         {
