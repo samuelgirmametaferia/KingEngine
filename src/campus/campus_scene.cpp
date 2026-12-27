@@ -177,6 +177,7 @@ public:
         }
         else
             mWalker = cc->camera.Position();
+        mCampus.Update(scene, cc->camera.Position()); // levels of detail
     }
 
     void ConstrainCamera(Float3& next) const override
