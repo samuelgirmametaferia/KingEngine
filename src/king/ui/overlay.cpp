@@ -1,4 +1,5 @@
 #include "overlay.h"
+#include "font_atlas.h"
 
 #include <algorithm>
 #include <cmath>
@@ -10,30 +11,10 @@ namespace king::ui
 namespace
 {
 
-// The classic 5x7 font for ASCII 32..126: five columns per glyph, bit 0 on top.
-const uint8_t kFont[95][5] = {
-    {0x00,0x00,0x00,0x00,0x00},{0x00,0x00,0x5F,0x00,0x00},{0x00,0x07,0x00,0x07,0x00},{0x14,0x7F,0x14,0x7F,0x14},{0x24,0x2A,0x7F,0x2A,0x12},
-    {0x23,0x13,0x08,0x64,0x62},{0x36,0x49,0x55,0x22,0x50},{0x00,0x05,0x03,0x00,0x00},{0x00,0x1C,0x22,0x41,0x00},{0x00,0x41,0x22,0x1C,0x00},
-    {0x08,0x2A,0x1C,0x2A,0x08},{0x08,0x08,0x3E,0x08,0x08},{0x00,0x50,0x30,0x00,0x00},{0x08,0x08,0x08,0x08,0x08},{0x00,0x60,0x60,0x00,0x00},
-    {0x20,0x10,0x08,0x04,0x02},{0x3E,0x51,0x49,0x45,0x3E},{0x00,0x42,0x7F,0x40,0x00},{0x42,0x61,0x51,0x49,0x46},{0x21,0x41,0x45,0x4B,0x31},
-    {0x18,0x14,0x12,0x7F,0x10},{0x27,0x45,0x45,0x45,0x39},{0x3C,0x4A,0x49,0x49,0x30},{0x01,0x71,0x09,0x05,0x03},{0x36,0x49,0x49,0x49,0x36},
-    {0x06,0x49,0x49,0x29,0x1E},{0x00,0x36,0x36,0x00,0x00},{0x00,0x56,0x36,0x00,0x00},{0x00,0x08,0x14,0x22,0x41},{0x14,0x14,0x14,0x14,0x14},
-    {0x41,0x22,0x14,0x08,0x00},{0x02,0x01,0x51,0x09,0x06},{0x32,0x49,0x79,0x41,0x3E},{0x7E,0x11,0x11,0x11,0x7E},{0x7F,0x49,0x49,0x49,0x36},
-    {0x3E,0x41,0x41,0x41,0x22},{0x7F,0x41,0x41,0x22,0x1C},{0x7F,0x49,0x49,0x49,0x41},{0x7F,0x09,0x09,0x01,0x01},{0x3E,0x41,0x41,0x51,0x32},
-    {0x7F,0x08,0x08,0x08,0x7F},{0x00,0x41,0x7F,0x41,0x00},{0x20,0x40,0x41,0x3F,0x01},{0x7F,0x08,0x14,0x22,0x41},{0x7F,0x40,0x40,0x40,0x40},
-    {0x7F,0x02,0x04,0x02,0x7F},{0x7F,0x04,0x08,0x10,0x7F},{0x3E,0x41,0x41,0x41,0x3E},{0x7F,0x09,0x09,0x09,0x06},{0x3E,0x41,0x51,0x21,0x5E},
-    {0x7F,0x09,0x19,0x29,0x46},{0x46,0x49,0x49,0x49,0x31},{0x01,0x01,0x7F,0x01,0x01},{0x3F,0x40,0x40,0x40,0x3F},{0x1F,0x20,0x40,0x20,0x1F},
-    {0x7F,0x20,0x18,0x20,0x7F},{0x63,0x14,0x08,0x14,0x63},{0x03,0x04,0x78,0x04,0x03},{0x61,0x51,0x49,0x45,0x43},{0x00,0x00,0x7F,0x41,0x41},
-    {0x02,0x04,0x08,0x10,0x20},{0x41,0x41,0x7F,0x00,0x00},{0x04,0x02,0x01,0x02,0x04},{0x40,0x40,0x40,0x40,0x40},{0x00,0x01,0x02,0x04,0x00},
-    {0x20,0x54,0x54,0x54,0x78},{0x7F,0x48,0x44,0x44,0x38},{0x38,0x44,0x44,0x44,0x20},{0x38,0x44,0x44,0x48,0x7F},{0x38,0x54,0x54,0x54,0x18},
-    {0x08,0x7E,0x09,0x01,0x02},{0x0C,0x52,0x52,0x52,0x3E},{0x7F,0x08,0x04,0x04,0x78},{0x00,0x44,0x7D,0x40,0x00},{0x20,0x40,0x44,0x3D,0x00},
-    {0x00,0x7F,0x10,0x28,0x44},{0x00,0x41,0x7F,0x40,0x00},{0x7C,0x04,0x18,0x04,0x78},{0x7C,0x08,0x04,0x04,0x78},{0x38,0x44,0x44,0x44,0x38},
-    {0x7C,0x14,0x14,0x14,0x08},{0x08,0x14,0x14,0x18,0x7C},{0x7C,0x08,0x04,0x04,0x08},{0x48,0x54,0x54,0x54,0x20},{0x04,0x3F,0x44,0x40,0x20},
-    {0x3C,0x40,0x40,0x20,0x7C},{0x1C,0x20,0x40,0x20,0x1C},{0x3C,0x40,0x30,0x40,0x3C},{0x44,0x28,0x10,0x28,0x44},{0x0C,0x50,0x50,0x50,0x3C},
-    {0x44,0x64,0x54,0x4C,0x44},{0x00,0x08,0x36,0x41,0x00},{0x00,0x00,0x7F,0x00,0x00},{0x00,0x41,0x36,0x08,0x00},{0x08,0x04,0x08,0x10,0x08},
-};
-constexpr int kAtlasWidth = 95 * 6;
-constexpr int kAtlasHeight = 8;
+// The atlas holds the font at twice the size used at 1080p, and one smaller copy.
+constexpr int kAtlasWidth = atlas::kColumns * atlas::kCellWidth;
+constexpr int kAtlasHeight = atlas::kRows * atlas::kCellHeight;
+constexpr float kTextSize = 9.5f; // font size in layout units
 
 constexpr uint32_t kInk = 0xE8ECF2FF;
 constexpr uint32_t kDim = 0x98A2B0FF;
@@ -77,25 +58,30 @@ bool Overlay::Initialize(render::d3d11::RenderDeviceD3D11& device, const std::ws
     };
     d->CreateInputLayout(layout, 3, vs.bytecode->GetBufferPointer(), vs.bytecode->GetBufferSize(), &mLayout);
 
-    std::vector<uint8_t> atlas(kAtlasWidth * kAtlasHeight * 4, 0);
-    for (int g = 0; g < 95; ++g)
-        for (int x = 0; x < 5; ++x)
-            for (int y = 0; y < 7; ++y)
-                if (kFont[g][x] & (1 << y))
-                    std::memset(&atlas[((size_t)y * kAtlasWidth + g * 6 + x) * 4], 255, 4);
+    // Unpack the coverage into white texels, then box filter the half size level.
+    std::vector<uint8_t> big((size_t)kAtlasWidth * kAtlasHeight * 4, 255);
+    size_t at = 0;
+    for (size_t i = 0; i + 1 < sizeof(atlas::kRuns); i += 2)
+        for (int n = 0; n < atlas::kRuns[i] && at < (size_t)kAtlasWidth * kAtlasHeight; ++n)
+            big[at++ * 4] = atlas::kRuns[i + 1];
+    std::vector<uint8_t> half((size_t)(kAtlasWidth / 2) * (kAtlasHeight / 2) * 4, 255);
+    for (int y = 0; y < kAtlasHeight / 2; ++y)
+        for (int x = 0; x < kAtlasWidth / 2; ++x)
+        {
+            const size_t a = ((size_t)y * 2 * kAtlasWidth + x * 2) * 4, below = a + (size_t)kAtlasWidth * 4;
+            half[((size_t)y * (kAtlasWidth / 2) + x) * 4] = (uint8_t)((big[a] + big[a + 4] + big[below] + big[below + 4] + 2) / 4);
+        }
     D3D11_TEXTURE2D_DESC td{};
     td.Width = kAtlasWidth;
     td.Height = kAtlasHeight;
-    td.MipLevels = 1;
+    td.MipLevels = 2;
     td.ArraySize = 1;
     td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
     td.SampleDesc.Count = 1;
     td.Usage = D3D11_USAGE_DEFAULT;
     td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-    D3D11_SUBRESOURCE_DATA init{};
-    init.pSysMem = atlas.data();
-    init.SysMemPitch = kAtlasWidth * 4;
-    if (FAILED(d->CreateTexture2D(&td, &init, &mFont)) || FAILED(d->CreateShaderResourceView(mFont, nullptr, &mFontSRV)))
+    const D3D11_SUBRESOURCE_DATA init[2] = { { big.data(), kAtlasWidth * 4, 0 }, { half.data(), kAtlasWidth * 2, 0 } };
+    if (FAILED(d->CreateTexture2D(&td, init, &mFont)) || FAILED(d->CreateShaderResourceView(mFont, nullptr, &mFontSRV)))
         return false;
 
     D3D11_BUFFER_DESC bd{};
@@ -106,7 +92,7 @@ bool Overlay::Initialize(render::d3d11::RenderDeviceD3D11& device, const std::ws
     d->CreateBuffer(&bd, nullptr, &mCB);
 
     D3D11_SAMPLER_DESC sd{};
-    sd.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT;
+    sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
     sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
     sd.MaxLOD = D3D11_FLOAT32_MAX;
     d->CreateSamplerState(&sd, &mSampler);
@@ -153,9 +139,14 @@ void Overlay::Quad(float x, float y, float w, float h, uint32_t rgba, int glyph)
     Vertex v{};
     for (int i = 0; i < 4; ++i)
         v.color[i] = (float)((rgba >> (24 - i * 8)) & 0xFF) / 255.0f;
-    const float u0 = glyph < 0 ? -1.0f : (float)(glyph * 6) / kAtlasWidth;
-    const float u1 = glyph < 0 ? -1.0f : (float)(glyph * 6 + 5) / kAtlasWidth;
-    const float v0 = 0.0f, v1 = glyph < 0 ? 0.0f : 7.0f / kAtlasHeight;
+    float u0 = -1.0f, u1 = -1.0f, v0 = 0.0f, v1 = 0.0f;
+    if (glyph >= 0)
+    {
+        u0 = (float)(glyph % atlas::kColumns * atlas::kCellWidth) / kAtlasWidth;
+        u1 = u0 + (float)atlas::kCellWidth / kAtlasWidth;
+        v0 = (float)(glyph / atlas::kColumns * atlas::kCellHeight) / kAtlasHeight;
+        v1 = v0 + (float)atlas::kCellHeight / kAtlasHeight;
+    }
     const float corners[6][4] = { { x, y, u0, v0 }, { x + w, y, u1, v0 }, { x, y + h, u0, v1 },
                                   { x, y + h, u0, v1 }, { x + w, y, u1, v0 }, { x + w, y + h, u1, v1 } };
     for (const auto& c : corners)
@@ -168,11 +159,29 @@ void Overlay::Quad(float x, float y, float w, float h, uint32_t rgba, int glyph)
     }
 }
 
+float Overlay::TextWidth(const char* text) const
+{
+    const float k = kTextSize * mScale / (float)atlas::kEm;
+    float width = 0.0f;
+    for (; *text; ++text)
+        if (*text >= 32 && *text < 127)
+            width += atlas::kAdvance[*text - 32] * k;
+    return width;
+}
+
+// y is the top of the capitals, which sit 7 units tall.
 void Overlay::Write(float x, float y, const char* text, uint32_t rgba)
 {
-    for (; *text; ++text, x += 6.0f * mScale)
-        if (*text > 32 && *text < 127)
-            Quad(x, y, 5.0f * mScale, 7.0f * mScale, rgba, *text - 32);
+    const float k = kTextSize * mScale / (float)atlas::kEm;
+    const float top = std::round(y + 7.0f * mScale - (float)atlas::kBaseline * k);
+    for (; *text; ++text)
+    {
+        if (*text < 32 || *text >= 127)
+            continue;
+        if (*text > 32)
+            Quad(std::round(x - (float)atlas::kOriginX * k), top, (float)atlas::kCellWidth * k, (float)atlas::kCellHeight * k, rgba, *text - 32);
+        x += atlas::kAdvance[*text - 32] * k;
+    }
 }
 
 bool Overlay::Hit(float x, float y, float w, float h) const
@@ -203,15 +212,15 @@ void Overlay::Begin(const Pointer& pointer, uint32_t width, uint32_t height)
 
 void Overlay::Heading(const char* text)
 {
-    mY += 3.0f * mScale;
+    mY += 5.0f * mScale;
     Write(mX, mY, text, kDim);
-    mY += 10.0f * mScale;
+    mY += 12.0f * mScale;
 }
 
 void Overlay::Text(const char* text)
 {
     Write(mX, mY, text, kInk);
-    mY += 9.5f * mScale;
+    mY += 11.5f * mScale;
 }
 
 void Overlay::Columns(int columns)
@@ -224,7 +233,7 @@ void Overlay::Columns(int columns)
 
 void Overlay::Cell(float height, float gap, float& x, float& y, float& width)
 {
-    const float between = 2.0f * mScale;
+    const float between = 3.0f * mScale;
     width = (mWidth - between * (float)(mColumns - 1)) / (float)mColumns;
     x = mX + (width + between) * (float)mColumn;
     y = mY;
@@ -239,26 +248,26 @@ void Overlay::Cell(float height, float gap, float& x, float& y, float& width)
 bool Overlay::Button(const char* label)
 {
     float x, y, w;
-    const float h = 12.0f * mScale;
-    Cell(h, 2.0f * mScale, x, y, w);
+    const float h = 14.0f * mScale;
+    Cell(h, 3.0f * mScale, x, y, w);
     const bool over = Hit(x, y, w, h);
     Quad(x, y, w, h, over ? kHover : kControl);
-    Write(x + 4.0f * mScale, y + 2.5f * mScale, label, kInk);
+    Write(x + (w - TextWidth(label)) * 0.5f, y + 3.5f * mScale, label, kInk);
     return over && mClicked;
 }
 
 bool Overlay::Toggle(const char* label, bool& value)
 {
     float x, y, w;
-    const float h = 10.0f * mScale;
+    const float h = 12.0f * mScale;
     Cell(h, 0.0f, x, y, w);
     const bool over = Hit(x, y, w, h);
     if (over)
         Quad(x, y, w, h, kHover);
-    Quad(x + 2.0f * mScale, y + 1.5f * mScale, 7.0f * mScale, 7.0f * mScale, kControl);
+    Quad(x + 2.0f * mScale, y + 2.5f * mScale, 7.0f * mScale, 7.0f * mScale, kControl);
     if (value)
-        Quad(x + 3.5f * mScale, y + 3.0f * mScale, 4.0f * mScale, 4.0f * mScale, kAccent);
-    Write(x + 12.0f * mScale, y + 1.5f * mScale, label, value ? kInk : kDim);
+        Quad(x + 3.5f * mScale, y + 4.0f * mScale, 4.0f * mScale, 4.0f * mScale, kAccent);
+    Write(x + 13.0f * mScale, y + 2.5f * mScale, label, value ? kInk : kDim);
     if (!(over && mClicked))
         return false;
     value = !value;
@@ -270,7 +279,7 @@ bool Overlay::Slider(const char* label, float& value, float lo, float hi)
     if (*label)
     {
         Write(mX, mY, label, kInk);
-        mY += 10.0f * mScale;
+        mY += 13.0f * mScale;
     }
     const int id = mWidget++;
     const float h = 9.0f * mScale;
@@ -298,11 +307,11 @@ int Overlay::Choice(const char* const* names, int count, int selected, int colum
     for (int i = 0; i < count; ++i)
     {
         float x, y, w;
-        const float h = 12.0f * mScale;
-        Cell(h, 2.0f * mScale, x, y, w);
+        const float h = 14.0f * mScale;
+        Cell(h, 3.0f * mScale, x, y, w);
         const bool over = Hit(x, y, w, h);
         Quad(x, y, w, h, i == selected ? kAccent : over ? kHover : kControl);
-        Write(x + (w - (float)std::strlen(names[i]) * 6.0f * mScale + mScale) * 0.5f, y + 2.5f * mScale, names[i], kInk);
+        Write(x + (w - TextWidth(names[i])) * 0.5f, y + 3.5f * mScale, names[i], kInk);
         if (over && mClicked)
             clicked = i;
     }

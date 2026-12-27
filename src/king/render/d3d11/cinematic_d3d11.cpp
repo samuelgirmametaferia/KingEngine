@@ -139,7 +139,8 @@ bool CinematicD3D11::Initialize(RenderDeviceD3D11& device, king::ShaderCache& ca
     blend.RenderTarget[0].DestBlend = blend.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_ONE;
     blend.RenderTarget[0].BlendOp = blend.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
     d->CreateBlendState(&blend, &mAdditive);
-    return mPoint && mLinear && mWrap && mDepthEqual && mMirrorRaster && mOpaque && mAdditive;
+    return mPoint && mLinear && mWrap && mDepthEqual && mMirrorRaster && mOpaque && mAdditive &&
+           mGrass.Initialize(d, cache, mSurfacePath);
 }
 
 void CinematicD3D11::Shutdown()
@@ -159,6 +160,7 @@ void CinematicD3D11::Shutdown()
     Release(mOpaque);
     Release(mAdditive);
     mFullscreen.Shutdown();
+    mGrass.Shutdown();
     for (int i = 0; i < 3; ++i)
     {
         Release(mMaterialSRV[i]);
@@ -532,6 +534,13 @@ void CinematicD3D11::Render(RenderDeviceD3D11& device, const CinematicSettings& 
     ctx->PSSetShaderResources(10, 3, maps);
     ctx->PSSetShaderResources(6, 3, mMaterialSRV);
     frame.drawScene();
+    // Grass is left out of the prepass: occlusion then comes from the ground under
+    // it, which is steady, and blades still write depth for everything that follows.
+    if (s.grass && s.grassField && !frame.debugView)
+    {
+        ctx->OMSetDepthStencilState(device.DSS(), 0);
+        mGrass.Draw(ctx, device.Device(), *s.grassField, view.viewProj, view.position, s.seconds, s.quality);
+    }
     UnbindPixelResources(ctx);
     ctx->OMSetRenderTargets(0, nullptr, nullptr);
 

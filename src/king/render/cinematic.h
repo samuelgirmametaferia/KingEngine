@@ -16,9 +16,13 @@ namespace king::render
 // rough reflections, and its irradiance as 3 band spherical harmonics.
 struct SkyProbe
 {
-    static constexpr int kWidth = 1024;
-    static constexpr int kHeight = 512;
-    static constexpr int kLevels = 6;
+#ifdef __EMSCRIPTEN__
+    static constexpr int kWidth = 1024; // baked on the main thread there
+#else
+    static constexpr int kWidth = 2048; // clouds hold up at full screen size
+#endif
+    static constexpr int kHeight = kWidth / 2;
+    static constexpr int kLevels = kWidth > 1024 ? 7 : 6; // the roughest is 32 x 16
 
     std::vector<uint16_t> levels[kLevels]; // RGBA half float, row 0 is straight up
     float sh[9][4] = {};                   // irradiance / pi; the ground is left black
@@ -30,6 +34,16 @@ enum class RenderQuality : uint32_t
     Low,    // browsers: no occlusion or sun shafts, quarter resolution mirror
     Medium,
     High,
+};
+
+// Where grass grows: a grid of cells over the ground plane at y = 0, red holding
+// density (0 bare) and green blade height in units of 0.4 m.
+struct GrassField
+{
+    int width = 0, depth = 0;
+    float originX = 0.0f, originZ = 0.0f, cellSize = 1.0f;
+    std::vector<uint8_t> texels; // four bytes a cell, row by row along +z
+    uint32_t version = 0;        // bump after changing the texels
 };
 
 struct CinematicSettings
@@ -45,6 +59,8 @@ struct CinematicSettings
     bool bloom = true;
     bool autoExposure = true;
     bool antiAliasing = true;
+    bool grass = true;
+    const GrassField* grassField = nullptr;
 
     const SkyProbe* sky = nullptr;
 
