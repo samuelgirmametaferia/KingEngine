@@ -2736,7 +2736,7 @@ PointShadowPassDone:
         // A second draw list for the mirror, culled by the mirrored frustum.
         PreparedFrame mirrorList;
         std::vector<const MaterialGpu*> mirrorMaterials;
-        const int mirror = CinematicD3D11::VisibleMirror(cinematic, viewProj);
+        const int mirror = CinematicD3D11::VisibleMirror(cinematic, camera);
         if (mirror >= 0)
         {
             std::vector<SnapshotItem> items;

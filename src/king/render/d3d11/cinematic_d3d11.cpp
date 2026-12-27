@@ -469,15 +469,31 @@ void CinematicD3D11::LoadMaterials(const CinematicSettings& s)
     }
 }
 
-int CinematicD3D11::VisibleMirror(const CinematicSettings& s, const Mat4x4& viewProj)
+// Only one plane is mirrored a frame: the nearest water in view.
+int CinematicD3D11::VisibleMirror(const CinematicSettings& s, const View& view)
 {
     if (!s.reflections)
         return -1;
-    const Frustum frustum = Frustum::FromViewProjection(viewProj);
+    const Frustum frustum = Frustum::FromViewProjection(view.viewProj);
+    int best = -1;
+    float nearest = 0.0f;
     for (uint32_t i = 0; i < s.mirrorCount; ++i)
-        if (frustum.Intersects(AABB{ s.mirrors[i].boundsMin, s.mirrors[i].boundsMax }))
-            return (int)i;
-    return -1;
+    {
+        const auto& m = s.mirrors[i];
+        if (!frustum.Intersects(AABB{ m.boundsMin, m.boundsMax }))
+            continue;
+        auto outside = [](float p, float lo, float hi) { return p < lo ? lo - p : p > hi ? p - hi : 0.0f; };
+        const float dx = outside(view.position.x, m.boundsMin.x, m.boundsMax.x);
+        const float dy = view.position.y - m.height;
+        const float dz = outside(view.position.z, m.boundsMin.z, m.boundsMax.z);
+        const float d = dx * dx + dy * dy + dz * dz;
+        if (best < 0 || d < nearest)
+        {
+            best = (int)i;
+            nearest = d;
+        }
+    }
+    return best;
 }
 
 CinematicD3D11::View CinematicD3D11::Mirrored(const View& view, float height)
@@ -549,7 +565,7 @@ void CinematicD3D11::Render(RenderDeviceD3D11& device, const CinematicSettings& 
     const bool low = s.quality == RenderQuality::Low;
     const float w = (float)mScene.width, h = (float)mScene.height;
     const bool ao = s.ambientOcclusion && !low;
-    const int mirror = VisibleMirror(s, frame.view.viewProj);
+    const int mirror = VisibleMirror(s, frame.view);
     ++mFrameIndex;
 
     // Sub-pixel camera offset from a short low discrepancy sequence.
