@@ -18,6 +18,7 @@
 #define M_BARK 8
 #define M_LEAF 9
 #define M_CARD 24 // leaf cards cut out of an atlas; the atlas colour arrives as the tint
+#define M_LIMB 25 // oak wood, textured by its own coordinates
 #define M_HEDGE 10
 #define M_WATER 11
 #define M_BRONZE 12
@@ -1142,7 +1143,8 @@ static float4 CardRest(CardIn v)
 static float4 CardPosition(CardIn v, float t)
 {
     float4 w = CardRest(v);
-    w.xyz += WindSway(w.xyz, v.iRow3.xyz, t) + WindFlutter(w.xyz, v.iRow3.xyz, t);
+    // A card's light is never zero; zero marks wood, which only sways.
+    w.xyz += WindSway(w.xyz, v.iRow3.xyz, t) + (v.card.z > 0.0f ? WindFlutter(w.xyz, v.iRow3.xyz, t) : float3(0.0f, 0.0f, 0.0f));
     return w;
 }
 
@@ -1188,38 +1190,49 @@ struct CardShadowOut
 {
     float4 pos : SV_POSITION;
     float2 uv : TEXCOORD0;
+    float leaf : TEXCOORD1;
 };
 
 CardShadowOut VSCardShadow(CardIn v)
 {
     CardShadowOut o;
     o.pos = mul(CardPosition(v, gWindTime), gShadowViewProj);
+    o.leaf = v.card.z;
     o.uv = v.card.xy;
     return o;
 }
 
-// `own` is the card's random number; pass 1 to keep every card.
-static float4 CardCut(float2 uv, float2 pixel, float2 keep, float3 wpos, float own)
+// Sharp close to, a level softer far off, where fine holes would sparkle.
+static float CardBias(float3 wpos)
 {
-    // Almost a level blurrier than usual: coverage is kept, and fine holes stop sparkling.
-    float4 texel = gCardAtlas.SampleBias(gCardSampler, uv, 0.9f);
+    return lerp(-0.5f, 0.9f, smoothstep(5.0f, 24.0f, length(wpos - gCameraPos)));
+}
+
+// `own` is the card's random number; pass 1 to keep every card.
+static float4 CardCut(float2 uv, float2 pixel, float2 keep, float3 wpos, float own, float leaf)
+{
+    float4 texel = gCardAtlas.SampleBias(gCardSampler, uv, CardBias(wpos));
     // A card seen edge on smears into a streak; thin it away instead.
     float3 face = normalize(cross(ddx(wpos), ddy(wpos)));
     float3 toCard = wpos - gCameraPos;
     float open = abs(dot(face, normalize(toCard))) * 2.5f;
     // Looking up into a crown, some of the near cards step aside to let the sky in.
     float up = smoothstep(0.30f, 0.75f, normalize(toCard).y) * (1.0f - smoothstep(18.0f, 30.0f, length(toCard)));
-    clip(texel.a - 0.5f);
+    if (leaf > 0.0f) clip(texel.a - 0.5f);
     // The pattern steps every frame so the temporal filter averages it away.
     float2 cell = pixel + 5.588238f * floor(frac(gEye.w * 7.5f) * 8.0f);
     float noise = frac(52.9829189f * frac(dot(cell, float2(0.06711056f, 0.00583715f))));
-    if (noise < keep.x || noise >= keep.y || open < 0.55f || (own < 0.99f && frac(own * 17.31f) < 0.32f * up)) discard;
+    if (noise < keep.x || noise >= keep.y || (leaf > 0.0f && (open < 0.55f || (own < 0.99f && frac(own * 17.31f) < 0.32f * up)))) discard;
     return texel;
 }
 
-void PSCardDepth(CardOut i) { CardCut(i.card.xy, i.pos.xy, i.keep, i.wpos, i.card.w); }
+void PSCardDepth(CardOut i) { CardCut(i.card.xy, i.pos.xy, i.keep, i.wpos, i.card.w, i.card.z); }
 
-void PSCardShadow(CardShadowOut i) { clip(gCardAtlas.SampleBias(gCardSampler, i.uv, 0.9f).a - 0.5f); }
+void PSCardShadow(CardShadowOut i)
+{
+    float alpha = gCardAtlas.SampleBias(gCardSampler, i.uv, 0.9f).a;
+    if (i.leaf > 0.0f) clip(alpha - 0.5f);
+}
 
 // The atlas leaves are a fresh studio green; the court's in summer are duller and
 // lean yellow-grey, and no two cards are quite alike.
@@ -1617,6 +1630,32 @@ float4 PSReflect(VSOut i) : SV_TARGET
     return float4(c, 1.0f);
 }
 
+// Oak wood from the scanned bark, laid along each limb by the model's own
+// coordinates, so the grain follows a branch whichever way it goes.
+static float3 LimbSurface(float2 stored, float3 wpos, inout float3 N)
+{
+    float2 uv = stored * 64.0f - 8.0f;
+    float3 tone = float3(0.098f, 0.080f, 0.062f);
+    float3 dpx = ddx(wpos), dpy = ddy(wpos);
+    float2 dux = ddx(uv), duy = ddy(uv);
+    if (gToggles2.x < 0.5f)
+        return tone * (0.55f + 0.9f * NoiseAA(float3(uv.x * 9.0f, uv.y * 1.5f, 0.0f), 1.0f, abs(dux.x) * 9.0f));
+    float3 at = float3(uv, 5.0f);
+    float3 c = gMatColor.Sample(gWrapSampler, at).rgb;
+    float3 mean = gMatColor.SampleLevel(gWrapSampler, float3(0.5f, 0.5f, 5.0f), 16.0f).rgb;
+    float light = dot(c, float3(0.3f, 0.6f, 0.1f)) / max(dot(mean, float3(0.3f, 0.6f, 0.1f)), 0.02f);
+    float3 albedo = tone * lerp(float3(light, light, light), c / max(mean, float3(0.02f, 0.02f, 0.02f)), 0.5f) * (0.7f + 0.3f * light);
+    // Tangents from how the coordinates run across the screen.
+    float3 px = cross(dpy, N), py = cross(N, dpx);
+    float3 T = px * dux.x + py * duy.x;
+    float3 B = px * dux.y + py * duy.y;
+    float inv = 1.0f / sqrt(max(max(dot(T, T), dot(B, B)), 1e-20f));
+    float2 n = gMatNormal.Sample(gWrapSampler, at).xy * 2.0f - 1.0f;
+    float side = dot(cross(dpx, dpy), N) < 0.0f ? -1.0f : 1.0f;
+    N = normalize(N + (T * n.x - B * n.y) * (inv * side * 1.0f));
+    return albedo;
+}
+
 // The lit pass also writes how far the wind moved each leaf on screen, for the
 // temporal filter.
 struct CardLit
@@ -1636,23 +1675,25 @@ CardLit PSCardMain(CardOut i)
 {
     CardLit o;
     // Cut out exactly as in the prepass, so only the leaf in front is shaded.
-    float3 texel = CardCut(i.card.xy, i.pos.xy, i.keep, i.wpos, i.card.w).rgb;
+    float3 texel = CardCut(i.card.xy, i.pos.xy, i.keep, i.wpos, i.card.w, i.card.z).rgb;
+    bool wood = i.card.z <= 0.0f;
     float3 color = CardColor(texel, i.card.z, i.card.w, i.albedo.rgb);
     float3 N = CardNormal(i.nrm, i.wpos);
+    if (wood) color = LimbSurface(i.card.xy, i.wpos, N);
     float3 sunDir = SunDirection();
     float shadow = 1.0f;
-    gThinSurface = 1.0f;
+    gThinSurface = wood ? 0.0f : 1.0f;
     if ((i.flags & 1u) != 0u) shadow = ShadowVisibility(i.wpos, N, KeyDir(sunDir));
     shadow = lerp(shadow, 1.0f, 0.7f * LampsOn(sunDir));
     o.moved = CardMoved(i.wpos, i.wprev);
     o.color = float4(shadow.xxx * 0.8f + 0.1f, 1.0f);
     if (gCascadeSplitsNdc.w > 0.5f) return o;
     gPixelOcclusion = ScreenOcclusion(i.pos.xy, length(gCameraPos - i.wpos));
-    float3 c = ShadeSurface(M_CARD, i.wpos, N, color, i.rm.x, gCameraPos, sunDir, shadow, float3(0.0f, 0.0f, 0.0f), 0.0f,
+    float3 c = ShadeSurface(wood ? M_LIMB : M_CARD, i.wpos, N, color, wood ? 0.92f : i.rm.x, gCameraPos, sunDir, shadow, float3(0.0f, 0.0f, 0.0f), 0.0f,
                             float3(1.0f, 1.0f, 1.0f));
     // Seen from underneath, thin leaves glow with the light coming through them.
     float under = saturate(normalize(i.wpos - gCameraPos).y * 1.7f - 0.15f);
-    c += color * KeyColor(sunDir) * (under * (0.07f + 0.22f * shadow) * (0.4f + 1.2f * frac(i.card.w * 5.7f)));
+    if (!wood) c += color * KeyColor(sunDir) * (under * (0.07f + 0.22f * shadow) * (0.4f + 1.2f * frac(i.card.w * 5.7f)));
     o.color = float4(c, 1.0f);
     return o;
 }
@@ -1660,13 +1701,15 @@ CardLit PSCardMain(CardOut i)
 float4 PSCardReflect(CardOut i) : SV_TARGET
 {
     clip(i.wpos.y - gKey.w - 0.005f);
-    float4 texel = CardCut(i.card.xy, i.pos.xy, i.keep, i.wpos, 1.0f);
+    float4 texel = CardCut(i.card.xy, i.pos.xy, i.keep, i.wpos, 1.0f, i.card.z);
+    bool wood = i.card.z <= 0.0f;
     float3 color = CardColor(texel.rgb, i.card.z, i.card.w, i.albedo.rgb);
     float3 N = CardNormal(i.nrm, i.wpos);
+    if (wood) color = LimbSurface(i.card.xy, i.wpos, N);
     float3 sunDir = SunDirection();
     float shadow = 1.0f;
     if ((i.flags & 1u) != 0u) shadow = ShadowCoarse(i.wpos + N * 0.12f);
-    float3 c = ShadeSurface(M_CARD, i.wpos, N, color, i.rm.x, gCameraPos, sunDir, shadow, float3(0.0f, 0.0f, 0.0f), 0.0f,
+    float3 c = ShadeSurface(wood ? M_LIMB : M_CARD, i.wpos, N, color, wood ? 0.92f : i.rm.x, gCameraPos, sunDir, shadow, float3(0.0f, 0.0f, 0.0f), 0.0f,
                             float3(1.0f, 1.0f, 1.0f));
     return float4(c, 1.0f);
 }

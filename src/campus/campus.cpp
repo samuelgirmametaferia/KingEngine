@@ -1394,8 +1394,23 @@ void Planting(Builder& b)
     for (int k = 0; k < kTreeKinds; ++k) tip[k] = { M_LEAF, { leaf[k].tint.x * 1.45f, leaf[k].tint.y * 1.3f, leaf[k].tint.z * 0.8f }, 0.6f };
     // Scanned oaks stand wherever the survey has a tree; the procedural ones are the
     // fallback if the models are missing.
-    const Placed oaks[3] = { LoadPlaced(b, "oak0"), LoadPlaced(b, "oak1"), LoadPlaced(b, "oak2") };
+    const Placed oaks[4] = { LoadPlaced(b, "oak0"), LoadPlaced(b, "oak1"), LoadPlaced(b, "oak2"), LoadPlaced(b, "oak3") };
     Rng r{ 77u };
+    // No two neighbours stand alike: each tree is broader or taller than the next and
+    // leans a little its own way.
+    Rng own{ 913u };
+    auto vary = [&](size_t first) {
+        const float wide = own.R(0.88f, 1.12f), tall = own.R(0.90f, 1.16f), lean = own.R(0.0f, 0.07f), way = own.R(0.0f, 6.28f);
+        const float ax = std::cos(way) * std::sin(lean * 0.5f), az = std::sin(way) * std::sin(lean * 0.5f), aw = std::cos(lean * 0.5f);
+        for (size_t i = first; i < b.campus.entities.size(); ++i)
+        {
+            Transform& at = *b.scene.reg.transforms.TryGet(b.campus.entities[i]);
+            at.scale = { at.scale.x * wide, at.scale.y * tall, at.scale.z * wide };
+            // The lean, applied after the turn about the upright.
+            const float y = at.rotation.y, w = at.rotation.w;
+            at.rotation = { ax * w - az * y, aw * y, az * w + ax * y, aw * w };
+        }
+    };
     for (const survey::Point& t : survey::trees)
     {
         if (std::fabs(t.x) > 230 || t.z < -185 || t.z > 260) continue;
@@ -1407,11 +1422,15 @@ void Planting(Builder& b)
         const float yaw = r.R(0, 6.28f), scale = r.R(0.82f, 1.05f);
         const int level = StartLevel(t.x, t.z, 32.0f, 85.0f);
         const V3 p(t.x, 0, t.z);
-        const Placed& oak = oaks[(int)(yaw * 3.0f) % 3];
+        const Placed& oak = oaks[(int)(own.F() * 3.999f)];
         if (oak)
         {
-            Place(b, oak, p, yaw, scale * 1.08f, 31.0f, 84.0f, true);
-            if (std::fabs(t.x) < 101 && t.z > -174 && t.z < 137) b.Post(t.x, t.z, 0.55f * scale, 0, 4);
+            const size_t first = b.campus.entities.size();
+            // The few before the steps are young ones, which leave the lettering clear.
+            const bool young = std::fabs(t.x) < 30 && t.z > 45 && t.z < 70;
+            Place(b, oak, p, yaw, scale * (young ? 0.62f : 1.08f), 31.0f, 84.0f, true);
+            vary(first);
+            if (std::fabs(t.x) < 101 && t.z > -174 && t.z < 137) b.Post(t.x, t.z, 0.62f * scale, 0, 4);
             continue;
         }
         Detailed(b, wood[kind][v], kind == 3 ? birchBark : bark, p, yaw, scale, level, 32.0f, 85.0f);
@@ -1427,10 +1446,12 @@ void Planting(Builder& b)
         const int kind = (int)(r.F() * 3.999f);
         const V3 at(x, 0, -566.0f - r.R(0.0f, 9.0f));
         const float yaw = r.R(0, 6.28f), scale = r.R(0.8f, 1.15f);
-        if (const Placed& oak = oaks[kind % 3])
+        if (const Placed& oak = oaks[kind])
         {
             // Across the river: the coarsest level only.
+            const size_t first = b.campus.entities.size();
             for (const Placed::Part& part : oak.parts) b.Instance(part.mesh[2], part.look, at, yaw, scale, 0, false);
+            vary(first);
             continue;
         }
         b.Instance(wood[kind][0][2], bark, at, yaw, scale, 0, false);

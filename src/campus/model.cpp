@@ -35,7 +35,8 @@ bool LoadModel(const std::string& path, Model& out)
             if (!ok) break;
             std::vector<uint16_t> pos((size_t)head.vertices * 3), idx(head.indices);
             std::vector<int8_t> nrm((size_t)head.vertices * 3);
-            std::vector<uint16_t> card(head.slot == kModelCard ? (size_t)head.vertices * 4 : 0);
+            // Limbs of the oaks carry bark coordinates the same way leaf cards carry theirs.
+            std::vector<uint16_t> card(head.slot == kModelCard || head.slot == kModelTrunk ? (size_t)head.vertices * 4 : 0);
             ok = read(pos.data(), pos.size() * 2) && read(nrm.data(), nrm.size()) && (card.empty() || read(card.data(), card.size() * 2)) &&
                  read(idx.data(), idx.size() * 2);
             if (!ok) break;

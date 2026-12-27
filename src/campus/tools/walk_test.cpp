@@ -166,7 +166,7 @@ void Collect(const Scene& scene, const Campus& c)
         if (id == 0 || id == 5 || id == 9) continue; // sky, grass blades, leaves
         const Transform& t = *scene.reg.transforms.TryGet(e);
         const Mesh& m = *scene.reg.meshes.TryGet(r.mesh);
-        const float yaw = 2.0f * std::atan2(t.rotation.y, t.rotation.w), cs = std::cos(yaw), sn = std::sin(yaw);
+        const V axis{ t.rotation.x, t.rotation.y, t.rotation.z };
         for (size_t i = 0; i + 2 < m.indices.size(); i += 3)
         {
             V v[3];
@@ -174,7 +174,9 @@ void Collect(const Scene& scene, const Campus& c)
             {
                 const VertexPN& q = m.vertices[m.indices[i + k]];
                 const float x = q.x * t.scale.x, y = q.y * t.scale.y, z = q.z * t.scale.z;
-                v[k] = { t.position.x + cs * x + sn * z, t.position.y + y, t.position.z - sn * x + cs * z };
+                // Rotated by the whole quaternion: some trees lean.
+                const V turned = V{ x, y, z } + Cross(axis, Cross(axis, V{ x, y, z }) + V{ x, y, z } * t.rotation.w) * 2.0f;
+                v[k] = V{ t.position.x, t.position.y, t.position.z } + turned;
             }
             const float lx = std::min({ v[0].x, v[1].x, v[2].x }) - 0.6f, hx = std::max({ v[0].x, v[1].x, v[2].x }) + 0.6f;
             const float lz = std::min({ v[0].z, v[1].z, v[2].z }) - 0.6f, hz = std::max({ v[0].z, v[1].z, v[2].z }) + 0.6f;
