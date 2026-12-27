@@ -126,6 +126,10 @@ struct Campus
     // jumps when grounded. Returns true while standing on something.
     bool Move(Float3& position, Float3 velocity, float dt);
 
+    float jumpSpeed = 3.3f; // rises about 0.55 m
+    bool jumpRequested = false;
+    void RequestJump() { jumpRequested = true; } // call on the jump key; used by the next Move
+
     CameraKey SampleCamera(float seconds) const;
     float FlythroughSeconds() const { return flythrough.empty() ? 0.0f : flythrough.back().time; }
 
@@ -138,8 +142,24 @@ struct Campus
     {
         float x, z, radius, y0, y1;
     };
+    struct Segment // a wall seen from above, thickened by radius
+    {
+        float x0, z0, x1, z1, radius, y0, y1;
+    };
     std::vector<Box> boxes;
     std::vector<Post> posts;
+    std::vector<Segment> walls;
+
+    // For the grass renderer. Cell (i, j) is centred at
+    // (originX + (i + 0.5) * cellSize, originZ + (j + 0.5) * cellSize) and stored at j * width + i.
+    struct GrassMap
+    {
+        int width = 0, depth = 0;
+        float originX = 0, originZ = 0, cellSize = 1;
+        std::vector<uint8_t> density; // 0 bare, 255 full
+        std::vector<float> height;    // blade height in metres
+    };
+    GrassMap grass;
     float verticalSpeed = 0.0f;
 };
 

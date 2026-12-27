@@ -1,5 +1,6 @@
 #include "campus.h"
 #include "geom.h"
+#include "survey_data.h"
 
 #include <chrono>
 #include <cstdio>
@@ -46,7 +47,7 @@ const Look kGranite{ M_GRANITE, { 0.34f, 0.32f, 0.30f }, 0.7f };
 const Look kPaver{ M_PAVER, { 0.30f, 0.27f, 0.24f }, 0.6f };
 const Look kRoof{ M_ROOF, { 0.16f, 0.16f, 0.17f }, 0.6f };
 const Look kBronze{ M_BRONZE, { 0.23f, 0.14f, 0.07f }, 0.4f };
-const Look kLetter{ M_LETTER, { 0.05f, 0.042f, 0.03f }, 0.6f };
+const Look kLetter{ M_LETTER, { 0.032f, 0.027f, 0.019f }, 0.6f };
 
 class Builder
 {
@@ -132,13 +133,14 @@ public:
         return {};
     }
 
-    Entity Instance(Entity mesh, const Look& look, V3 pos = V3(0, 0, 0), float yaw = 0, float scale = 1, bool shadows = true)
+    Entity Instance(Entity mesh, const Look& look, V3 pos = V3(0, 0, 0), float yaw = 0, float scale = 1, float height = 1, bool shadows = true)
     {
         const Entity e = scene.reg.CreateEntity();
         Transform& t = scene.reg.transforms.Emplace(e);
         t.position = { pos.x, pos.y, pos.z };
         t.rotation = { 0, std::sin(yaw * 0.5f), 0, std::cos(yaw * 0.5f) };
-        t.scale = { scale, scale, scale };
+        t.scale = { scale, height, 1.0f };
+        if (height == 1) t.scale = { scale, scale, scale };
         MeshRenderer& r = scene.reg.renderers.Emplace(e);
         r.mesh = mesh;
         r.material.albedo = { look.tint.x, look.tint.y, look.tint.z, (float)look.id };
@@ -158,9 +160,10 @@ public:
         return e;
     }
 
-    void Instances(const std::vector<Entity>& meshes, const Look& look, V3 pos, float yaw = 0, float scale = 1, bool shadows = true)
+    // height != 1 stretches: scale then applies to width only.
+    void Instances(const std::vector<Entity>& meshes, const Look& look, V3 pos, float yaw = 0, float scale = 1, float height = 1, bool shadows = true)
     {
-        for (Entity m : meshes) Instance(m, look, pos, yaw, scale, shadows);
+        for (Entity m : meshes) Instance(m, look, pos, yaw, scale, height, shadows);
     }
 
     void Flush()
@@ -183,6 +186,7 @@ public:
 
     void Solid(float x0, float z0, float x1, float z1, float y0, float y1) { campus.boxes.push_back({ x0, z0, x1, z1, y0, y1 }); }
     void Post(float x, float z, float r, float y0, float y1) { campus.posts.push_back({ x, z, r, y0, y1 }); }
+    void Segment(float x0, float z0, float x1, float z1, float r, float y0, float y1) { campus.walls.push_back({ x0, z0, x1, z1, r, y0, y1 }); }
 };
 
 // ---------------------------------------------------------------------------
@@ -231,6 +235,12 @@ void Moulding(MeshData& m, float x0, float x1, const std::vector<P2>& profile)
     m.Sweep({ { x0, 0.0f }, { x1, 0.0f } }, profile, false);
 }
 
+// Shared by the bays and the corners: (projection, height).
+const std::vector<P2> kBelt = { { 0.0f, 4.6f }, { 0.22f, 4.62f }, { 0.22f, 4.78f }, { 0.38f, 4.90f }, { 0.38f, 5.10f }, { 0.0f, 5.14f } };
+const std::vector<P2> kFrieze = { { 0.0f, 17.2f }, { 0.34f, 17.22f }, { 0.34f, 17.62f }, { 0.40f, 17.66f }, { 0.40f, 17.76f }, { 0.30f, 17.78f },
+                                  { 0.30f, 18.55f }, { 0.44f, 18.62f }, { 0.44f, 18.78f } };
+const std::vector<P2> kCornice = { { 0.44f, 18.78f }, { 0.44f, 19.0f }, { 0.92f, 19.02f }, { 0.92f, 19.24f }, { 1.02f, 19.38f }, { 1.02f, 19.46f }, { 0.05f, 19.6f } };
+
 BayMeshes MakeBay(Builder& b)
 {
     MeshData stone, trim, glass, frame;
@@ -255,7 +265,7 @@ BayMeshes MakeBay(Builder& b)
     WindowGrid(frame, -0.8f, 0.8f, 1.2f, 3.5f, 0.34f, 3, 0.57f);
     trim.Box({ -0.95f, 1.02f, -0.26f }, { 0.95f, 1.2f, 0.0f });
     // Belt course.
-    Moulding(trim, -w, w, { { 0.0f, 4.6f }, { 0.22f, 4.62f }, { 0.22f, 4.78f }, { 0.38f, 4.90f }, { 0.38f, 5.10f }, { 0.0f, 5.14f } });
+    Moulding(trim, -w, w, kBelt);
 
     // Upper storeys: one tall recessed window bay with two spandrels.
     WallWithHole(stone, -w, w, 5.1f, 17.2f, -1.28f, 1.28f, 5.9f, 16.3f, 0.0f, 0.55f);
@@ -275,14 +285,13 @@ BayMeshes MakeBay(Builder& b)
         }
     }
     // Entablature, dentils, cornice and parapet.
-    Moulding(trim, -w, w, { { 0.0f, 17.2f }, { 0.34f, 17.22f }, { 0.34f, 17.62f }, { 0.40f, 17.66f }, { 0.40f, 17.76f }, { 0.30f, 17.78f },
-                            { 0.30f, 18.55f }, { 0.44f, 18.62f }, { 0.44f, 18.78f } });
+    Moulding(trim, -w, w, kFrieze);
     for (int i = 0; i < 12; ++i)
     {
         const float x = -w + 0.35f * (float)i + 0.08f;
         trim.Box({ x, 18.78f, -0.66f }, { x + 0.19f, 19.0f, -0.44f }, 1 | 2 | 8 | 32);
     }
-    Moulding(trim, -w, w, { { 0.44f, 18.78f }, { 0.44f, 19.0f }, { 0.92f, 19.02f }, { 0.92f, 19.24f }, { 1.02f, 19.38f }, { 1.02f, 19.46f }, { 0.05f, 19.6f } });
+    Moulding(trim, -w, w, kCornice);
     stone.Box({ -w, 19.55f, -0.05f }, { w, 20.75f, 0.45f }, 32 | 16);
     trim.Box({ -w, 20.75f, -0.14f }, { w, 21.0f, 0.55f }, 32 | 16 | 4 | 8);
 
@@ -298,41 +307,19 @@ BayMeshes MakeBay(Builder& b)
 std::vector<Entity> MakePilaster(Builder& b)
 {
     MeshData m;
-    m.Box({ -0.62f, 5.1f, -0.42f }, { 0.62f, 5.65f, 0.0f }, 63 & ~16);
-    m.Box({ -0.52f, 5.65f, -0.36f }, { 0.52f, 5.95f, 0.0f }, 63 & ~16);
-    m.Box({ -0.45f, 5.95f, -0.30f }, { 0.45f, 16.35f, 0.0f }, 1 | 2 | 32);
+    m.Box({ -0.62f, 5.1f, -0.42f }, { 0.62f, 5.65f, 0.0f }, 63);
+    m.Box({ -0.52f, 5.65f, -0.36f }, { 0.52f, 5.95f, 0.0f }, 63);
+    m.Box({ -0.45f, 5.95f, -0.30f }, { 0.45f, 16.35f, 0.0f }, 1 | 2 | 16 | 32);
     for (int i = -1; i <= 1; ++i) // raised reeds read as fluting
         m.Box({ (float)i * 0.23f - 0.07f, 6.25f, -0.345f }, { (float)i * 0.23f + 0.07f, 16.05f, -0.30f }, 1 | 2 | 4 | 8 | 32);
-    m.Box({ -0.52f, 16.35f, -0.38f }, { 0.52f, 16.55f, 0.0f }, 63 & ~16);
-    m.Box({ -0.60f, 16.55f, -0.44f }, { 0.60f, 16.95f, 0.0f }, 63 & ~16);
+    m.Box({ -0.52f, 16.35f, -0.38f }, { 0.52f, 16.55f, 0.0f }, 63);
+    m.Box({ -0.60f, 16.55f, -0.44f }, { 0.60f, 16.95f, 0.0f }, 63);
     for (int s = -1; s <= 1; s += 2) // small volute rolls
         m.Tube({ { (float)s * 0.52f, 16.68f, -0.50f }, { (float)s * 0.52f, 16.68f, -0.40f } }, { 0.19f, 0.19f }, 10),
         m.Box({ (float)s * 0.52f - 0.11f, 16.57f, -0.52f }, { (float)s * 0.52f + 0.11f, 16.79f, -0.49f });
-    m.Box({ -0.72f, 16.95f, -0.50f }, { 0.72f, 17.2f, 0.0f }, 63 & ~16);
+    m.Box({ -0.72f, 16.95f, -0.50f }, { 0.72f, 17.2f, 0.0f }, 63);
     return b.UploadInstanced(m);
 }
-
-// Places a run of bays. start = left end as seen from outside, yaw rotates local -Z outward.
-struct Facades
-{
-    BayMeshes bay;
-    std::vector<Entity> pilaster;
-
-    void Run(Builder& b, V3 start, float yaw, int count) const
-    {
-        const V3 right(std::cos(yaw), 0, -std::sin(yaw));
-        for (int i = 0; i < count; ++i)
-        {
-            const V3 c = start + right * (4.2f * (float)i + 2.1f);
-            b.Instances(bay.stone, kStone, c, yaw);
-            b.Instances(bay.trim, kTrim, c, yaw);
-            b.Instances(bay.glass, kGlass, c, yaw);
-            b.Instances(bay.frame, kFrame, c, yaw);
-        }
-        for (int i = 0; i <= count; ++i)
-            b.Instances(pilaster, kTrim, start + right * (4.2f * (float)i), yaw);
-    }
-};
 
 // ---------------------------------------------------------------------------
 // Ionic column, origin at the underside of the plinth, 15.6 m tall.
@@ -422,48 +409,95 @@ std::vector<Entity> MakeColumn(Builder& b)
 }
 
 // ---------------------------------------------------------------------------
-// Incised capitals built from strokes on a 4 x 6 grid.
-void Lettering(MeshData& m, const char* text, float centreX, float y, float z, float height, float advance)
+// Raised Roman capitals. Each glyph is a set of stroke centre lines in a unit cap height.
+// The strokes are solid geometry with no reduced level, so none can drop out at a distance.
+struct Glyph
 {
-    struct Glyph
-    {
-        char c;
-        const char* strokes; // groups of x0 y0 x1 y1
-    };
+    char c;
+    float width;
+    std::vector<std::vector<P2>> strokes;
+};
+
+const Glyph* FindGlyph(char c)
+{
     static const Glyph glyphs[] = {
-        { 'A', "00262640" "1333" },   { 'E', "0006064600400333" }, { 'F', "000606460333" },
-        { 'H', "000640460343" },  { 'I', "2026" },             { 'L', "00060040" },
-        { 'M', "000606232346" "4640" }, { 'N', "000606404046" },  
-        { 'T', "06462620" },            { 'V', "06202046" },
+        { 'A', 0.84f, { { { 0.000f, 0.000f }, { 0.420f, 1.000f }, { 0.840f, 0.000f } }, { { 0.170f, 0.330f }, { 0.670f, 0.330f } } } },
+        { 'C', 0.74f, { { { 0.732f, 0.835f }, { 0.647f, 0.921f }, { 0.545f, 0.977f }, { 0.435f, 1.000f }, { 0.323f, 0.987f }, { 0.219f, 0.939f }, { 0.128f, 0.860f }, { 0.059f, 0.755f }, { 0.015f, 0.632f }, { 0.000f, 0.500f }, { 0.015f, 0.368f }, { 0.059f, 0.245f }, { 0.128f, 0.140f }, { 0.219f, 0.061f }, { 0.323f, 0.013f }, { 0.435f, 0.000f }, { 0.545f, 0.023f }, { 0.647f, 0.079f }, { 0.732f, 0.165f } } } },
+        { 'E', 0.54f, { { { 0.540f, 1.000f }, { 0.000f, 1.000f }, { 0.000f, 0.000f }, { 0.540f, 0.000f } }, { { 0.000f, 0.520f }, { 0.450f, 0.520f } } } },
+        { 'F', 0.52f, { { { 0.520f, 1.000f }, { 0.000f, 1.000f }, { 0.000f, 0.000f } }, { { 0.000f, 0.520f }, { 0.430f, 0.520f } } } },
+        { 'G', 0.80f, { { { 0.732f, 0.835f }, { 0.646f, 0.921f }, { 0.544f, 0.978f }, { 0.432f, 1.000f }, { 0.320f, 0.986f }, { 0.215f, 0.936f }, { 0.125f, 0.856f }, { 0.056f, 0.749f }, { 0.013f, 0.625f }, { 0.000f, 0.491f }, { 0.017f, 0.358f }, { 0.063f, 0.236f }, { 0.135f, 0.132f }, { 0.228f, 0.055f }, { 0.334f, 0.011f }, { 0.447f, 0.001f }, { 0.558f, 0.028f }, { 0.658f, 0.088f }, { 0.742f, 0.179f }, { 0.800f, 0.200f }, { 0.800f, 0.470f }, { 0.500f, 0.470f } } } },
+        { 'H', 0.70f, { { { 0.000f, 0.000f }, { 0.000f, 1.000f } }, { { 0.700f, 0.000f }, { 0.700f, 1.000f } }, { { 0.000f, 0.520f }, { 0.700f, 0.520f } } } },
+        { 'I', 0.00f, { { { 0.000f, 0.000f }, { 0.000f, 1.000f } } } },
+        { 'L', 0.50f, { { { 0.000f, 1.000f }, { 0.000f, 0.000f }, { 0.500f, 0.000f } } } },
+        { 'M', 0.96f, { { { 0.000f, 0.000f }, { 0.090f, 1.000f }, { 0.480f, 0.120f }, { 0.870f, 1.000f }, { 0.960f, 0.000f } } } },
+        { 'N', 0.72f, { { { 0.000f, 0.000f }, { 0.000f, 1.000f }, { 0.720f, 0.000f }, { 0.720f, 1.000f } } } },
+        { 'O', 0.88f, { { { 0.880f, 0.500f }, { 0.869f, 0.611f }, { 0.836f, 0.717f }, { 0.784f, 0.812f }, { 0.714f, 0.891f }, { 0.631f, 0.950f }, { 0.538f, 0.987f }, { 0.440f, 1.000f }, { 0.342f, 0.987f }, { 0.249f, 0.950f }, { 0.166f, 0.891f }, { 0.096f, 0.812f }, { 0.044f, 0.717f }, { 0.011f, 0.611f }, { 0.000f, 0.500f }, { 0.011f, 0.389f }, { 0.044f, 0.283f }, { 0.096f, 0.188f }, { 0.166f, 0.109f }, { 0.249f, 0.050f }, { 0.342f, 0.013f }, { 0.440f, 0.000f }, { 0.538f, 0.013f }, { 0.631f, 0.050f }, { 0.714f, 0.109f }, { 0.784f, 0.188f }, { 0.836f, 0.283f }, { 0.869f, 0.389f }, { 0.880f, 0.500f } } } },
+        { 'S', 0.56f, { { { 0.510f, 0.880f }, { 0.451f, 0.945f }, { 0.372f, 0.987f }, { 0.283f, 1.000f }, { 0.195f, 0.983f }, { 0.119f, 0.937f }, { 0.063f, 0.869f }, { 0.033f, 0.786f }, { 0.034f, 0.698f }, { 0.066f, 0.616f }, { 0.124f, 0.549f }, { 0.202f, 0.505f }, { 0.290f, 0.490f }, { 0.375f, 0.476f }, { 0.459f, 0.436f }, { 0.521f, 0.374f }, { 0.555f, 0.298f }, { 0.556f, 0.218f }, { 0.525f, 0.141f }, { 0.464f, 0.078f }, { 0.382f, 0.036f }, { 0.287f, 0.020f }, { 0.192f, 0.032f }, { 0.107f, 0.070f }, { 0.043f, 0.130f } } } },
+        { 'T', 0.68f, { { { 0.000f, 1.000f }, { 0.680f, 1.000f } }, { { 0.340f, 1.000f }, { 0.340f, 0.000f } } } },
+        { 'V', 0.80f, { { { 0.000f, 1.000f }, { 0.400f, 0.000f }, { 0.800f, 1.000f } } } },
+        { 'Y', 0.76f, { { { 0.000f, 1.000f }, { 0.380f, 0.480f }, { 0.760f, 1.000f } }, { { 0.380f, 0.480f }, { 0.380f, 0.000f } } } },
     };
-    const int len = (int)std::strlen(text);
-    const float width = height * 0.60f;
-    float x = centreX - advance * (float)len * 0.5f + (advance - width) * 0.5f;
-    for (int i = 0; i < len; ++i, x += advance)
+    for (const Glyph& g : glyphs)
+        if (g.c == c) return &g;
+    return nullptr;
+}
+
+// One stroke as a mitred ribbon with a front face and both sides, from z (front) back to z + depth.
+void Stroke(MeshData& m, const std::vector<V3>& line, float half, float depth)
+{
+    const size_t n = line.size();
+    const bool closed = n > 2 && length(line.front() - line.back()) < 1e-4f;
+    auto normal = [&](size_t i) { // left normal of segment i
+        const V3 d = normalize(line[i + 1] - line[i]);
+        return V3(-d.y, d.x, 0);
+    };
+    std::vector<V3> offset(n);
+    for (size_t i = 0; i < n; ++i)
     {
-        std::vector<float> s;
-        switch (text[i])
-        {
-        case ' ': continue;
-        case 'C': s = { 4,5, 3,6, 3,6, 1,6, 1,6, 0,5, 0,5, 0,1, 0,1, 1,0, 1,0, 3,0, 3,0, 4,1 }; break;
-        case 'G': s = { 4,5, 3,6, 3,6, 1,6, 1,6, 0,5, 0,5, 0,1, 0,1, 1,0, 1,0, 3,0, 3,0, 4,1, 4,1, 4,3, 4,3, 2,3 }; break;
-        case 'O': s = { 3,6, 1,6, 1,6, 0,5, 0,5, 0,1, 0,1, 1,0, 1,0, 3,0, 3,0, 4,1, 4,1, 4,5, 4,5, 3,6 }; break;
-        case 'S': s = { 4,5, 3,6, 3,6, 1,6, 1,6, 0,5, 0,5, 0,4, 0,4, 1,3, 1,3, 3,3, 3,3, 4,2, 4,2, 4,1, 4,1, 3,0, 3,0, 1,0, 1,0, 0,1 }; break;
-        case 'Y': s = { 0,6, 2,3, 4,6, 2,3, 2,3, 2,0 }; break;
-        default:
-            for (const Glyph& g : glyphs)
-                if (g.c == text[i])
-                    for (const char* p = g.strokes; *p; ++p) s.push_back((float)(*p - '0'));
-        }
-        for (size_t k = 0; k + 3 < s.size(); k += 4)
-        {
-            const V3 a(x + s[k] / 4.0f * width, y + s[k + 1] / 6.0f * height, z);
-            const V3 c(x + s[k + 2] / 4.0f * width, y + s[k + 3] / 6.0f * height, z);
-            const V3 d = normalize(c - a);
-            const V3 p(-d.y * height * 0.068f, d.x * height * 0.068f, 0);
-            const V3 e = d * (height * 0.04f);
-            m.Quad(a - e + p, c + e + p, c + e - p, a - e - p, { 0, 0, -1 });
-        }
+        const V3 a = i > 0 ? normal(i - 1) : (closed ? normal(n - 2) : normal(0));
+        const V3 b = i + 1 < n ? normal(i) : (closed ? normal(0) : a);
+        offset[i] = (a + b) * (half / max(1.0f + dot(a, b), 0.45f)); // limited mitre
+    }
+    const V3 front(0, 0, -1), back(0, 0, depth);
+    for (size_t i = 0; i + 1 < n; ++i)
+    {
+        V3 a = line[i], b = line[i + 1];
+        const V3 d = normalize(b - a), side = normal(i);
+        if (!closed && i == 0) a = a - d * (half * 0.55f);
+        if (!closed && i + 2 == n) b = b + d * (half * 0.55f);
+        const V3 al = a + offset[i], ar = a - offset[i], bl = b + offset[i + 1], br = b - offset[i + 1];
+        m.Quad(al, bl, br, ar, front);
+        m.Quad(al, bl, bl + back, al + back, side);
+        m.Quad(ar, br, br + back, ar + back, side * -1.0f);
+        if (!closed && i == 0) m.Quad(al, ar, ar + back, al + back, d * -1.0f);
+        if (!closed && i + 2 == n) m.Quad(bl, br, br + back, bl + back, d);
+    }
+}
+
+// Sets text centred on centreX with its baseline at y, `span` metres wide.
+void Lettering(MeshData& m, const char* text, float centreX, float y, float z, float height, float span, float depth)
+{
+    const float half = height * 0.072f, gap = 0.30f, space = 0.52f; // in cap heights
+    float total = -gap;
+    for (const char* p = text; *p; ++p)
+    {
+        const Glyph* g = FindGlyph(*p);
+        total += (g ? g->width : space) + gap;
+    }
+    const float unit = span / total; // horizontal metres per cap height unit
+    float x = centreX - span * 0.5f;
+    for (const char* p = text; *p; ++p)
+    {
+        const Glyph* g = FindGlyph(*p);
+        if (g)
+            for (const auto& stroke : g->strokes)
+            {
+                std::vector<V3> line;
+                for (const P2& q : stroke)
+                    line.push_back({ x + q.a * unit, y + half + q.b * (height - 2.0f * half), z });
+                Stroke(m, line, half, depth);
+            }
+        x += ((g ? g->width : space) + gap) * unit;
     }
 }
 
@@ -480,107 +514,437 @@ void Block(Builder& b, float x0, float x1, float z0, float z1, float y0, float y
           { 0.7f * c, y1 - 0.1f * c }, { 0.85f * c, y1 + 0.05f * c }, { 0.0f, y1 + 0.2f * c } }, true);
 }
 
-void BuildingTen(Builder& b, const Facades& f)
+// ---------------------------------------------------------------------------
+// Plan geometry. Outlines are counter clockwise in (x, z); outward is to the right of travel.
+using Outline = std::vector<P2>;
+
+Outline Points(const survey::Shape& s)
 {
-    const float colZ = 66.4f, wallZ = 70.8f, base = TERRACE_Y;
-    const auto column = MakeColumn(b);
+    Outline out;
+    for (int i = 0; i < s.count; ++i) out.push_back({ s.xz[2 * i], s.xz[2 * i + 1] });
+    return out;
+}
+
+bool Inside(const Outline& o, float x, float z)
+{
+    bool in = false;
+    for (size_t i = 0, j = o.size() - 1; i < o.size(); j = i++)
+        if ((o[i].b > z) != (o[j].b > z) && x < o[i].a + (z - o[i].b) * (o[j].a - o[i].a) / (o[j].b - o[i].b)) in = !in;
+    return in;
+}
+
+float SegmentDistance(float x, float z, float x0, float z0, float x1, float z1)
+{
+    const float dx = x1 - x0, dz = z1 - z0, l2 = dx * dx + dz * dz;
+    const float t = l2 > 0 ? clamp(((x - x0) * dx + (z - z0) * dz) / l2, 0.0f, 1.0f) : 0.0f;
+    const float px = x0 + dx * t - x, pz = z0 + dz * t - z;
+    return std::sqrt(px * px + pz * pz);
+}
+
+// Ear clipping: a flat cap over a simple polygon.
+void Cap(MeshData& m, const Outline& o, float y)
+{
+    std::vector<size_t> left(o.size());
+    for (size_t i = 0; i < o.size(); ++i) left[i] = i;
+    auto turn = [&](const P2& a, const P2& b, const P2& c) { return (b.a - a.a) * (c.b - a.b) - (b.b - a.b) * (c.a - a.a); };
+    int guard = 0;
+    while (left.size() >= 3 && guard++ < 4000)
+    {
+        bool clipped = false;
+        for (size_t i = 0; i < left.size() && !clipped; ++i)
+        {
+            const P2 a = o[left[(i + left.size() - 1) % left.size()]], b = o[left[i]], c = o[left[(i + 1) % left.size()]];
+            if (turn(a, b, c) <= 1e-5f) continue;
+            bool ear = true;
+            for (size_t k : left)
+            {
+                const P2 p = o[k];
+                if (turn(a, b, p) > 1e-4f && turn(b, c, p) > 1e-4f && turn(c, a, p) > 1e-4f) { ear = false; break; }
+            }
+            if (!ear) continue;
+            const V3 up(0, 1, 0);
+            const uint32_t q = m.Vert({ a.a, y, a.b }, up);
+            m.Vert({ b.a, y, b.b }, up);
+            m.Vert({ c.a, y, c.b }, up);
+            m.Tri(q, q + 1, q + 2);
+            left.erase(left.begin() + (long)i);
+            clipped = true;
+        }
+        if (!clipped) break;
+    }
+}
+
+struct Edge
+{
+    V3 a, along, out;
+    float length;
+};
+
+Edge MakeEdge(const Outline& o, size_t i)
+{
+    const P2 p = o[i], q = o[(i + 1) % o.size()];
+    const float dx = q.a - p.a, dz = q.b - p.b, l = std::sqrt(dx * dx + dz * dz);
+    const V3 along(dx / max(l, 1e-4f), 0, dz / max(l, 1e-4f));
+    return { V3(p.a, 0, p.b), along, V3(along.z, 0, -along.x), l };
+}
+
+void WallQuad(MeshData& m, V3 a, V3 b, float y0, float y1, V3 n)
+{
+    m.Quad(a + V3(0, y0, 0), b + V3(0, y0, 0), b + V3(0, y1, 0), a + V3(0, y1, 0), n);
+}
+
+// Box aligned with an edge: s along it, o outward from it.
+void EdgeBox(MeshData& m, const Edge& e, float s0, float s1, float o0, float o1, float y0, float y1)
+{
+    auto at = [&](float s, float o) { return e.a + e.along * s + e.out * o; };
+    const V3 up(0, 1, 0);
+    WallQuad(m, at(s0, o1), at(s1, o1), y0, y1, e.out);
+    WallQuad(m, at(s0, o0), at(s1, o0), y0, y1, e.out * -1.0f);
+    WallQuad(m, at(s0, o0), at(s0, o1), y0, y1, e.along * -1.0f);
+    WallQuad(m, at(s1, o0), at(s1, o1), y0, y1, e.along);
+    m.Quad(at(s0, o0) + V3(0, y1, 0), at(s1, o0) + V3(0, y1, 0), at(s1, o1) + V3(0, y1, 0), at(s0, o1) + V3(0, y1, 0), up);
+    m.Quad(at(s0, o0) + V3(0, y0, 0), at(s1, o0) + V3(0, y0, 0), at(s1, o1) + V3(0, y0, 0), at(s0, o1) + V3(0, y0, 0), up * -1.0f);
+}
+
+// ---------------------------------------------------------------------------
+// The attic storey that stands on the 21 m bays: 4.2 m wide, 6 m tall before scaling.
+BayMeshes MakeAttic(Builder& b)
+{
+    MeshData stone, trim, glass, frame;
+    const float w = 2.1f;
+    WallWithHole(stone, -w, w, 0.0f, 5.4f, -0.95f, 0.95f, 1.1f, 3.7f, 0.0f, 0.4f);
+    glass.Quad({ -0.95f, 1.1f, 0.38f }, { 0.95f, 1.1f, 0.38f }, { 0.95f, 3.7f, 0.38f }, { -0.95f, 3.7f, 0.38f }, { 0, 0, -1 });
+    WindowGrid(frame, -0.95f, 0.95f, 1.1f, 3.7f, 0.36f, 3, 0.85f);
+    trim.Box({ -1.1f, 0.9f, -0.14f }, { 1.1f, 1.1f, 0.0f });
+    trim.Box({ -1.1f, 3.7f, -0.12f }, { 1.1f, 3.92f, 0.0f });
+    Moulding(trim, -w, w, { { 0.0f, 4.7f }, { 0.12f, 4.74f }, { 0.12f, 4.95f }, { 0.42f, 5.1f }, { 0.42f, 5.3f }, { 0.0f, 5.4f } });
+    stone.Box({ -w, 5.4f, -0.05f }, { w, 6.0f, 0.4f }, 32 | 16);
+    trim.Box({ -w, 5.9f, -0.12f }, { w, 6.0f, 0.45f }, 32 | 16 | 4 | 8);
+    BayMeshes out;
+    out.stone = b.UploadInstanced(stone);
+    out.glass = b.UploadInstanced(glass);
+    out.frame = b.UploadInstanced(frame);
+    out.trim = b.UploadInstanced(trim);
+    return out;
+}
+
+struct Facades
+{
+    BayMeshes bay, attic;
+    std::vector<Entity> pilaster;
+};
+
+struct Footprint
+{
+    Outline outline;
+    float height;
+    int kind;
+};
+
+bool Covered(const std::vector<Footprint>& all, size_t self, V3 p)
+{
+    for (size_t i = 0; i < all.size(); ++i)
+        if (i != self && Inside(all[i].outline, p.x, p.z)) return true;
+    return false;
+}
+
+// Bosworth's limestone buildings: instanced bays on every exposed face.
+void Classical(Builder& b, const Facades& f, const std::vector<Footprint>& all, size_t self, bool portico)
+{
+    const Footprint& fp = all[self];
+    const Outline& o = fp.outline;
+    const float attic = fp.height > 22.5f ? fp.height - 21.0f : 0.0f;
+    const float base = min(fp.height / 21.0f, 1.0f); // shorter buildings squash the bay
+    for (size_t i = 0; i < o.size(); ++i)
+    {
+        const Edge e = MakeEdge(o, i);
+        // The wall behind the colonnade is modelled with the portico.
+        if (portico && e.a.z > 69.0f && e.a.z < 70.0f && e.out.z < -0.9f) continue;
+        const float top = attic > 0 ? fp.height : 21.0f * base;
+        const V3 mid = e.a + e.along * (e.length * 0.5f);
+        MeshData& wall = b.Static(kStone, mid.x, mid.z);
+        const int n = e.length < 3.0f ? 0 : max(1, (int)(e.length / 4.2f + 0.5f));
+        const float width = n ? e.length / (float)n : e.length;
+        const float yaw = std::atan2(-e.out.x, -e.out.z);
+        bool previous = false;
+        for (int k = 0; k < max(n, 1); ++k)
+        {
+            const V3 c = e.a + e.along * (width * ((float)k + 0.5f));
+            const bool hidden = Covered(all, self, c + e.out * 0.7f);
+            const bool bays = n > 0 && !hidden;
+            if (bays)
+            {
+                const float sx = width / 4.2f;
+                b.Instances(f.bay.stone, kStone, c, yaw, sx, base);
+                b.Instances(f.bay.trim, kTrim, c, yaw, sx, base);
+                b.Instances(f.bay.glass, kGlass, c, yaw, sx, base);
+                b.Instances(f.bay.frame, kFrame, c, yaw, sx, base);
+                if (attic > 0)
+                {
+                    const V3 up = c + V3(0, 21.0f, 0);
+                    const float sy = attic / 6.0f;
+                    b.Instances(f.attic.stone, kStone, up, yaw, sx, sy);
+                    b.Instances(f.attic.trim, kTrim, up, yaw, sx, sy);
+                    b.Instances(f.attic.glass, kGlass, up, yaw, sx, sy);
+                    b.Instances(f.attic.frame, kFrame, up, yaw, sx, sy);
+                }
+                b.Instances(f.pilaster, kTrim, c - e.along * (width * 0.5f), yaw, 1.0f, base);
+            }
+            else
+            {
+                const V3 a = e.a + e.along * (width * (float)k);
+                WallQuad(wall, a, a + e.along * width, 0.0f, top, e.out);
+                EdgeBox(b.Static(kTrim, mid.x, mid.z), e, width * (float)k, width * (float)(k + 1), -0.1f, 0.18f, top - 0.45f, top);
+            }
+            if (previous && !bays) b.Instances(f.pilaster, kTrim, c - e.along * (width * 0.5f), yaw, 1.0f, base);
+            previous = bays;
+        }
+        if (previous) b.Instances(f.pilaster, kTrim, e.a + e.along * e.length, yaw, 1.0f, base);
+
+        // Pier that closes the corner between two faces.
+        const Edge before = MakeEdge(o, (i + o.size() - 1) % o.size());
+        const bool convex = before.along.x * e.along.z - before.along.z * e.along.x > 0.2f;
+        if (convex && !Covered(all, self, e.a + (e.out + before.out) * 0.5f))
+        {
+            const V3 n0 = before.out, n1 = e.out;
+            const float h = 0.24f, in = 0.6f;
+            const V3 c[4] = { e.a + (n0 + n1) * h, e.a + n0 * h - n1 * in, e.a - (n0 + n1) * in, e.a - n0 * in + n1 * h };
+            MeshData& pier = b.Static(kTrim, e.a.x, e.a.z);
+            V3 centre = (c[0] + c[1] + c[2] + c[3]) * 0.25f;
+            for (int k = 0; k < 4; ++k)
+            {
+                const V3 p = c[k], q = c[(k + 1) % 4];
+                V3 face = normalize(cross(q - p, V3(0, 1, 0)));
+                if (dot(face, (p + q) * 0.5f - centre) < 0) face = face * -1.0f;
+                WallQuad(pier, p, q, 0.0f, top + 0.02f, face);
+            }
+            pier.Quad(c[0] + V3(0, top + 0.02f, 0), c[1] + V3(0, top + 0.02f, 0), c[2] + V3(0, top + 0.02f, 0), c[3] + V3(0, top + 0.02f, 0), { 0, 1, 0 });
+            // Carry the bays' mouldings round the corner.
+            const Outline turn = { { e.a.x - before.along.x * 0.02f, e.a.z - before.along.z * 0.02f }, { e.a.x, e.a.z }, { e.a.x + e.along.x * 0.02f, e.a.z + e.along.z * 0.02f } };
+            for (const std::vector<P2>& profile : { kBelt, kFrieze, kCornice })
+            {
+                std::vector<P2> scaled;
+                for (const P2& q : profile) scaled.push_back({ q.a, q.b * base });
+                pier.Sweep(turn, scaled, false);
+            }
+        }
+    }
+}
+
+// Everything else: a wall per face with a window per floor and bay.
+void Modern(Builder& b, const std::vector<Footprint>& all, size_t self, const Look& wallLook)
+{
+    const Footprint& fp = all[self];
+    const Outline& o = fp.outline;
+    const Look pane{ M_GLASS, { 0.1f, 0.13f, 0.17f }, 0.1f };
+    const int floors = max(1, (int)(fp.height / 3.8f));
+    const float floor = fp.height / (float)floors;
+    for (size_t i = 0; i < o.size(); ++i)
+    {
+        const Edge e = MakeEdge(o, i);
+        const V3 mid = e.a + e.along * (e.length * 0.5f);
+        WallQuad(b.Static(wallLook, mid.x, mid.z), e.a, e.a + e.along * e.length, 0.0f, fp.height, e.out);
+        EdgeBox(b.Static(kTrim, mid.x, mid.z), e, 0.0f, e.length, -0.2f, 0.12f, fp.height - 0.25f, fp.height + 0.35f);
+        const int n = (int)(e.length / 3.4f);
+        const float width = n ? e.length / (float)n : 0.0f;
+        for (int k = 0; k < n; ++k)
+        {
+            if (Covered(all, self, e.a + e.along * (width * ((float)k + 0.5f)) + e.out * 0.7f)) continue;
+            for (int f = 0; f < floors; ++f)
+            {
+                const float s0 = width * (float)k + width * 0.18f, s1 = width * (float)(k + 1) - width * 0.18f;
+                const float y0 = floor * (float)f + 1.0f, y1 = floor * (float)(f + 1) - 0.55f;
+                WallQuad(b.Static(pane, mid.x, mid.z), e.a + e.along * s0 + e.out * 0.03f, e.a + e.along * s1 + e.out * 0.03f, y0, y1, e.out);
+                EdgeBox(b.Static(kTrim, mid.x, mid.z), e, s0 - 0.08f, s1 + 0.08f, 0.0f, 0.12f, y0 - 0.14f, y0);
+                EdgeBox(b.Static(kFrame, mid.x, mid.z), e, (s0 + s1) * 0.5f - 0.04f, (s0 + s1) * 0.5f + 0.04f, 0.02f, 0.07f, y0, y1);
+            }
+        }
+    }
+}
+
+void StataCentre(Builder& b, float cx, float cz);
+
+void City(Builder& b)
+{
+    const Facades facades{ MakeBay(b), MakeAttic(b), MakePilaster(b) };
+    std::vector<Footprint> all;
+    // Building 10, with its front pulled back behind the colonnade.
+    all.push_back({ { { -21.9f, 69.5f }, { -21.9f, 67.2f }, { -25.8f, 67.2f } }, 21.0f, 0 });
+    all[0].outline = { { 19.0f, 118.6f }, { -19.8f, 118.6f }, { -19.8f, 82.1f }, { -25.8f, 82.1f }, { -25.8f, 67.2f }, { -21.9f, 67.2f },
+                       { -21.9f, 69.5f }, { 21.9f, 69.5f }, { 21.9f, 67.2f }, { 25.2f, 67.2f }, { 25.2f, 82.7f }, { 19.0f, 82.7f } };
+    {
+        float area = 0;
+        const Outline& o = all[0].outline;
+        for (size_t i = 0, j = o.size() - 1; i < o.size(); j = i++) area += o[j].a * o[i].b - o[i].a * o[j].b;
+        if (area < 0) std::reverse(all[0].outline.begin(), all[0].outline.end());
+    }
+    float stataX = 0, stataZ = 0;
+    int stata = 0;
+    for (const survey::Building& s : survey::buildings)
+    {
+        if (std::strcmp(s.ref, "10") == 0) continue;
+        Outline o = Points(s.outline);
+        if (s.kind == 2)
+        {
+            for (const P2& p : o) { stataX += p.a; stataZ += p.b; ++stata; }
+            continue;
+        }
+        all.push_back({ std::move(o), s.height, s.kind });
+    }
+
+    const Look brick{ M_BRICK, { 0.30f, 0.11f, 0.07f }, 0.9f }, concrete{ M_STONE, { 0.33f, 0.31f, 0.28f }, 0.9f };
+    const Look sky1{ M_SKYLINE, { 0.11f, 0.14f, 0.18f }, 0.5f }, sky2{ M_SKYLINE, { 0.20f, 0.15f, 0.12f }, 0.5f }, sky3{ M_SKYLINE, { 0.24f, 0.23f, 0.22f }, 0.5f };
+    const Look* far[3] = { &sky1, &sky2, &sky3 };
+    for (size_t i = 0; i < all.size(); ++i)
+    {
+        const Footprint& fp = all[i];
+        const Outline& o = fp.outline;
+        float x = 0, z = 0;
+        for (const P2& p : o) { x += p.a / (float)o.size(); z += p.b / (float)o.size(); }
+        const bool near = std::fabs(x) < 170 && z > -120 && z < 240;
+        if (fp.kind == 0 && near)
+            Classical(b, facades, all, i, i == 0);
+        else if (near)
+            Modern(b, all, i, i % 3 ? concrete : brick);
+        else
+        {
+            const Look& look = *far[i % 3];
+            for (size_t k = 0; k < o.size(); ++k)
+            {
+                const Edge e = MakeEdge(o, k);
+                WallQuad(b.Static(look, x, z), e.a, e.a + e.along * e.length, 0.0f, fp.height, e.out);
+            }
+        }
+        Cap(b.Static(kRoof, x, z), o, fp.kind == 0 && near ? (fp.height > 22.5f ? fp.height - 0.3f : 20.6f * min(fp.height / 21.0f, 1.0f)) : fp.height);
+        // Walls for the walker. Mouldings stand up to 0.26 m proud of the outline.
+        for (size_t k = 0; k < o.size(); ++k)
+        {
+            const P2 p = o[k], q = o[(k + 1) % o.size()];
+            if (i == 0 && p.b > 69.0f && p.b < 70.0f && q.b > 69.0f && q.b < 70.0f)
+            {
+                b.Segment(p.a, 69.35f, q.a, 69.35f, 0.55f, 0.0f, fp.height);
+                continue;
+            }
+            b.Segment(p.a, p.b, q.a, q.b, fp.kind == 0 ? 0.6f : 0.45f, 0.0f, fp.height);
+        }
+        // Skylights and plant on the flat roofs.
+        if (fp.kind == 0 && near && i != 0)
+        {
+            Rng r{ 31u + (uint32_t)i };
+            float x0 = 1e9f, x1 = -1e9f, z0 = 1e9f, z1 = -1e9f;
+            for (const P2& p : o) { x0 = min(x0, p.a); x1 = max(x1, p.a); z0 = min(z0, p.b); z1 = max(z1, p.b); }
+            const float roof = fp.height > 22.5f ? fp.height - 0.3f : 20.6f;
+            for (int k = 0; k < 60; ++k)
+            {
+                const float px = r.R(x0, x1), pz = r.R(z0, z1), w = r.R(1.0f, 2.4f), h = r.R(0.5f, 1.4f);
+                if (!(Inside(o, px - 3, pz - 3) && Inside(o, px + 3, pz + 3) && Inside(o, px - 3, pz + 3) && Inside(o, px + 3, pz - 3))) continue;
+                b.Static(kRoof, px, pz).Box({ px - w, roof, pz - w }, { px + w, roof + h, pz + w }, 63 & ~8);
+            }
+        }
+    }
+    if (stata) StataCentre(b, stataX / (float)stata, stataZ / (float)stata);
+}
+
+// ---------------------------------------------------------------------------
+constexpr float kTerrace = 2.1f;    // estimated; two flights of seven risers
+constexpr float kColumn = 14.5f;
+constexpr float kBackWall = 69.5f;
+
+void BuildingTen(Builder& b)
+{
+    const float colZ = 66.2f, wallZ = 69.3f, base = kTerrace;
+    auto column = MakeColumn(b);
     for (int i = 0; i < 10; ++i)
     {
-        const float x = ((float)i - 4.5f) * 4.2f;
-        b.Instances(column, kTrim, { x, base, colZ });
-        b.Post(x, colZ, 1.15f, base, base + 15.6f);
+        const float x = ((float)i - 4.5f) * 4.5f;
+        b.Instances(column, kTrim, { x, base, colZ }, 0.0f, 1.0f, kColumn / 15.6f);
+        b.Post(x, colZ, 1.15f, base, base + kColumn);
     }
 
     // Recessed wall behind the colonnade: tall windows over bronze doors.
     for (int k = -4; k <= 4; ++k)
     {
-        const float x = 4.2f * (float)k;
+        const float x = 4.5f * (float)k;
         MeshData& s = b.Static(kStone, x, wallZ);
         MeshData& t = b.Static(kTrim, x, wallZ);
-        WallWithHole(s, x - 2.1f, x + 2.1f, base, base + 5.2f, x - 1.25f, x + 1.25f, base, base + 4.3f, wallZ, wallZ + 0.6f);
-        WallWithHole(s, x - 2.1f, x + 2.1f, base + 5.2f, base + 15.7f, x - 1.35f, x + 1.35f, base + 5.7f, base + 14.3f, wallZ, wallZ + 0.6f);
-        b.Static(kGlass, x, wallZ).Quad({ x - 1.35f, base + 5.7f, wallZ + 0.55f }, { x + 1.35f, base + 5.7f, wallZ + 0.55f },
-                                       { x + 1.35f, base + 14.3f, wallZ + 0.55f }, { x - 1.35f, base + 14.3f, wallZ + 0.55f }, { 0, 0, -1 });
-        WindowGrid(b.Static(kFrame, x, wallZ), x - 1.35f, x + 1.35f, base + 5.7f, base + 14.3f, wallZ + 0.52f, 3, 1.05f);
-        b.Static(kGlass, x, wallZ).Quad({ x - 1.25f, base, wallZ + 0.55f }, { x + 1.25f, base, wallZ + 0.55f },
-                                       { x + 1.25f, base + 4.3f, wallZ + 0.55f }, { x - 1.25f, base + 4.3f, wallZ + 0.55f }, { 0, 0, -1 });
+        WallWithHole(s, x - 2.25f, x + 2.25f, base, base + 4.9f, x - 1.25f, x + 1.25f, base, base + 4.0f, wallZ, wallZ + 0.2f);
+        WallWithHole(s, x - 2.25f, x + 2.25f, base + 4.9f, base + kColumn, x - 1.35f, x + 1.35f, base + 5.4f, base + 13.2f, wallZ, wallZ + 0.2f);
+        b.Static(kGlass, x, wallZ).Quad({ x - 1.35f, base + 5.4f, wallZ + 0.17f }, { x + 1.35f, base + 5.4f, wallZ + 0.17f },
+                                       { x + 1.35f, base + 13.2f, wallZ + 0.17f }, { x - 1.35f, base + 13.2f, wallZ + 0.17f }, { 0, 0, -1 });
+        WindowGrid(b.Static(kFrame, x, wallZ), x - 1.35f, x + 1.35f, base + 5.4f, base + 13.2f, wallZ + 0.14f, 3, 1.05f);
+        b.Static(kGlass, x, wallZ).Quad({ x - 1.25f, base, wallZ + 0.17f }, { x + 1.25f, base, wallZ + 0.17f },
+                                       { x + 1.25f, base + 4.0f, wallZ + 0.17f }, { x - 1.25f, base + 4.0f, wallZ + 0.17f }, { 0, 0, -1 });
         MeshData& br = b.Static(kBronze, x, wallZ);
-        WindowGrid(br, x - 1.25f, x + 1.25f, base, base + 3.2f, wallZ + 0.48f, 2, 1.6f);
-        br.Box({ x - 1.25f, base + 3.2f, wallZ + 0.42f }, { x + 1.25f, base + 3.45f, wallZ + 0.55f });
-        WindowGrid(br, x - 1.25f, x + 1.25f, base + 3.45f, base + 4.3f, wallZ + 0.50f, 4, 0.85f);
-        // Door and window surrounds.
-        t.Sweep({ { x - 1.55f, wallZ }, { x + 1.55f, wallZ } }, { { 0.0f, base + 4.35f }, { 0.18f, base + 4.4f }, { 0.18f, base + 4.65f }, { 0.34f, base + 4.8f }, { 0.34f, base + 4.95f }, { 0.0f, base + 5.0f } }, false);
-        t.Box({ x - 1.55f, base + 5.45f, wallZ - 0.2f }, { x + 1.55f, base + 5.7f, wallZ });
-        t.Sweep({ { x - 1.55f, wallZ }, { x + 1.55f, wallZ } }, { { 0.0f, base + 14.35f }, { 0.14f, base + 14.4f }, { 0.14f, base + 14.6f }, { 0.28f, base + 14.75f }, { 0.0f, base + 14.85f } }, false);
+        WindowGrid(br, x - 1.25f, x + 1.25f, base, base + 2.6f, wallZ + 0.11f, 2, 1.3f);
+        br.Box({ x - 1.25f, base + 2.6f, wallZ + 0.06f }, { x + 1.25f, base + 2.85f, wallZ + 0.17f });
+        WindowGrid(br, x - 1.25f, x + 1.25f, base + 2.85f, base + 4.0f, wallZ + 0.12f, 4, 1.15f);
+        for (int side = -1; side <= 1; side += 2) // door pulls at hand height
+            br.Box({ x + (float)side * 0.16f - 0.025f, base + 0.95f, wallZ + 0.0f }, { x + (float)side * 0.16f + 0.025f, base + 1.35f, wallZ + 0.06f });
+        t.Sweep({ { x - 1.55f, wallZ + 0.1f }, { x - 1.55f, wallZ }, { x + 1.55f, wallZ }, { x + 1.55f, wallZ + 0.1f } }, { { 0.0f, base + 4.05f }, { 0.18f, base + 4.1f }, { 0.18f, base + 4.35f }, { 0.34f, base + 4.5f }, { 0.34f, base + 4.65f }, { 0.0f, base + 4.7f } }, false);
+        t.Box({ x - 1.55f, base + 5.15f, wallZ - 0.2f }, { x + 1.55f, base + 5.4f, wallZ });
+        t.Sweep({ { x - 1.55f, wallZ + 0.1f }, { x - 1.55f, wallZ }, { x + 1.55f, wallZ }, { x + 1.55f, wallZ + 0.1f } }, { { 0.0f, base + 13.25f }, { 0.14f, base + 13.3f }, { 0.14f, base + 13.5f }, { 0.28f, base + 13.65f }, { 0.0f, base + 13.75f } }, false);
     }
-    // Portico ceiling with a coffer grid, and the floor behind the columns.
-    b.Static(kStone, 0, 68).Box({ -20.4f, base + 15.6f, 65.45f }, { 20.4f, base + 16.0f, wallZ }, 8);
-    for (int k = -5; k <= 5; ++k)
-        b.Static(kTrim, 0, 68).Box({ 4.2f * (float)k - 0.45f, base + 15.25f, 67.5f }, { 4.2f * (float)k + 0.45f, base + 15.6f, wallZ }, 1 | 2 | 8 | 32);
-    // Antae closing the portico.
+    // Ends of that wall, antae, ceiling with a coffer grid.
     for (int s = -1; s <= 1; s += 2)
-        b.Static(kStone, 20.0f * (float)s, 69).Box({ (float)s * 20.4f - 0.55f, base, 67.0f }, { (float)s * 20.4f + 0.55f, base + 15.7f, wallZ }, 1 | 2 | 32);
+    {
+        MeshData& st = b.Static(kStone, 21.0f * (float)s, 68);
+        WallQuad(st, { (float)s * 20.25f, 0, wallZ }, { (float)s * 21.9f, 0, wallZ }, 0.0f, base + kColumn, { 0, 0, -1 });
+        st.Box({ (float)s * 21.35f - 0.55f, base, 67.0f }, { (float)s * 21.35f + 0.55f, base + kColumn, kBackWall }, 1 | 2 | 32);
+        b.Solid((float)s * 21.35f - 0.6f, 66.9f, (float)s * 21.35f + 0.6f, kBackWall, 0.0f, base + kColumn);
+    }
+    b.Static(kStone, 0, 68).Box({ -21.9f, base + kColumn, 65.35f }, { 21.9f, base + kColumn + 0.4f, kBackWall }, 8);
+    for (int k = -5; k <= 4; ++k)
+        b.Static(kTrim, 0, 68).Box({ 4.5f * ((float)k + 0.5f) - 0.45f, base + kColumn - 0.35f, 67.2f }, { 4.5f * ((float)k + 0.5f) + 0.45f, base + kColumn, wallZ }, 1 | 2 | 8 | 32);
 
     // Entablature around the portico: architrave fasciae, frieze, cornice with dentils.
-    const float y = base + 15.6f, front = 65.45f;
+    const float y = base + kColumn, front = 65.35f;
     const std::vector<P2> entab = {
         { 0.0f, y }, { 0.0f, y + 0.38f }, { 0.07f, y + 0.40f }, { 0.07f, y + 0.78f }, { 0.14f, y + 0.80f }, { 0.14f, y + 1.08f }, { 0.26f, y + 1.18f }, { 0.26f, y + 1.30f },
         { 0.04f, y + 1.32f }, { 0.04f, y + 2.90f }, { 0.20f, y + 2.98f }, { 0.20f, y + 3.12f }, { 0.34f, y + 3.20f }, { 0.34f, y + 3.55f },
         { 1.05f, y + 3.58f }, { 1.05f, y + 3.90f }, { 1.22f, y + 4.12f }, { 1.22f, y + 4.22f }, { 0.0f, y + 4.40f } };
-    b.Static(kTrim, 0, front).Sweep({ { -20.3f, 67.2f }, { -20.3f, front }, { 20.3f, front }, { 20.3f, 67.2f } }, entab, false);
-    b.Static(kStone, 0, 68).Box({ -20.3f, y, front }, { 20.3f, y + 4.35f, wallZ }, 4);
-    for (int i = 0; i < 100; ++i)
+    b.Static(kTrim, 0, front).Sweep({ { -21.9f, 67.2f }, { -21.9f, front }, { 21.9f, front }, { 21.9f, 67.2f } }, entab, false);
+    b.Static(kStone, 0, 68).Box({ -21.9f, y, front }, { 21.9f, y + 4.4f, kBackWall }, 4 | 1 | 2);
+    for (int i = 0; i < 108; ++i)
     {
-        const float x = -20.2f + 0.406f * (float)i + 0.05f;
+        const float x = -21.85f + 0.406f * (float)i;
         b.Static(kTrim, x, front).Box({ x, y + 3.22f, front - 0.72f }, { x + 0.22f, y + 3.55f, front - 0.34f }, 1 | 2 | 8 | 32);
     }
-    Lettering(b.Static(kLetter, 0, front), "MASSACHVSETTS INSTITVTE OF TECHNOLOGY", 0.0f, y + 1.49f, front - 0.052f, 1.24f, 0.98f);
+    Lettering(b.Static(kLetter, 0, front), "MASSACHVSETTS INSTITVTE OF TECHNOLOGY", 0.0f, y + 1.47f, front - 0.04f - 0.09f, 1.30f, 40.5f, 0.09f);
 
-    // Side pavilions: four bays each side, with a matching upper storey.
-    f.Run(b, { -37.8f, 0, 67.2f }, 0.0f, 4);
-    f.Run(b, { 21.0f, 0, 67.2f }, 0.0f, 4);
-    for (int s = -1; s <= 1; s += 2)
-    {
-        const float x0 = s < 0 ? -37.8f : 20.3f, x1 = s < 0 ? -20.3f : 37.8f;
-        b.Static(kStone, (x0 + x1) * 0.5f, 67.2f).Box({ s < 0 ? -21.0f : 20.3f, 0, 67.2f }, { s < 0 ? -20.3f : 21.0f, 21.0f, 68.0f }, 32 | 1 | 2 | 4);
-        b.Static(kRoof, (x0 + x1) * 0.5f, 84).Box({ x0, 20.0f, 67.6f }, { x1, 20.4f, 100.0f }, 4);
-        b.Static(kStone, (x0 + x1) * 0.5f, 84).Box({ x0, 0, 67.7f }, { x1, 20.6f, 100.0f }, 16 | (s < 0 ? 2 : 1));
-    }
-
-    // Stepped attic, drum and saucer dome.
-    Block(b, -21.5f, 21.5f, 67.8f, 101.0f, y + 4.3f, 27.2f, 0.75f);
-    Block(b, -18.0f, 18.0f, 68.6f, 102.0f, 27.2f, 29.6f, 0.55f);
-    // Attic windows.
+    // Stepped attic. Heights of the drum and rings below are the surveyed ones.
+    Block(b, -23.0f, 23.0f, 68.6f, 118.2f, 21.0f, 27.2f, 0.75f);
+    Block(b, -20.2f, 20.2f, 79.9f, 119.9f, 27.2f, 30.63f, 0.55f);
     for (int k = -4; k <= 4; ++k)
     {
-        const float x = 4.2f * (float)k;
-        b.Static(kGlass, x, 67.8f).Quad({ x - 0.9f, 23.9f, 67.76f }, { x + 0.9f, 23.9f, 67.76f }, { x + 0.9f, 25.5f, 67.76f }, { x - 0.9f, 25.5f, 67.76f }, { 0, 0, -1 });
-        WindowGrid(b.Static(kFrame, x, 67.8f), x - 0.9f, x + 0.9f, 23.9f, 25.5f, 67.74f, 3, 0.8f);
-        b.Static(kTrim, x, 67.8f).Box({ x - 1.15f, 25.5f, 67.55f }, { x + 1.15f, 25.8f, 67.8f });
-        b.Static(kTrim, x, 67.8f).Box({ x - 1.15f, 23.65f, 67.6f }, { x + 1.15f, 23.9f, 67.8f });
+        const float x = 4.5f * (float)k;
+        b.Static(kGlass, x, 68.6f).Quad({ x - 0.9f, 22.7f, 68.56f }, { x + 0.9f, 22.7f, 68.56f }, { x + 0.9f, 24.5f, 68.56f }, { x - 0.9f, 24.5f, 68.56f }, { 0, 0, -1 });
+        WindowGrid(b.Static(kFrame, x, 68.6f), x - 0.9f, x + 0.9f, 22.7f, 24.5f, 68.54f, 3, 0.9f);
+        b.Static(kTrim, x, 68.6f).Box({ x - 1.15f, 24.5f, 68.35f }, { x + 1.15f, 24.8f, 68.6f });
+        b.Static(kTrim, x, 68.6f).Box({ x - 1.15f, 22.45f, 68.4f }, { x + 1.15f, 22.7f, 68.6f });
     }
-    const V3 c(0, 0, 85.0f);
-    const int segs = b.high ? 144 : 72;
+    const V3 c(0, 0, 100.0f);
+    const int segs = b.high ? 160 : 72;
     MeshData& drum = b.Static(kDome, 0, c.z);
-    drum.Lathe(c, { { 16.3f, 29.6f }, { 16.3f, 30.6f }, { 15.6f, 30.7f }, { 15.6f, 34.6f }, { 15.9f, 34.75f }, { 15.9f, 35.1f }, { 16.55f, 35.35f }, { 16.55f, 35.8f }, { 15.6f, 36.1f },
-                    { 15.25f, 36.1f }, { 15.25f, 36.95f }, { 14.55f, 37.0f }, { 14.55f, 37.85f }, { 13.85f, 37.9f }, { 13.85f, 38.7f }, { 13.2f, 38.75f }, { 13.2f, 39.45f } }, segs);
-    for (int i = 0; i < 40; ++i) // engaged piers around the drum
+    drum.Lathe(c, { { 19.3f, 30.63f }, { 19.3f, 31.9f }, { 18.6f, 32.0f }, { 18.6f, 37.4f }, { 18.9f, 37.55f }, { 18.9f, 37.9f }, { 19.55f, 38.2f }, { 19.55f, 38.7f },
+                    { 18.6f, 39.1f }, { 17.9f, 39.2f }, { 17.9f, 40.69f }, { 17.0f, 40.75f }, { 17.0f, 43.75f }, { 16.3f, 43.8f }, { 16.3f, 44.47f }, { 15.55f, 44.52f },
+                    { 15.55f, 45.2f }, { 14.75f, 45.25f }, { 14.75f, 45.92f }, { 14.0f, 45.97f }, { 14.0f, 46.65f }, { 13.2f, 46.65f } }, segs);
+    for (int i = 0; i < 48; ++i) // engaged piers around the drum
     {
-        const float a = 6.2831853f * ((float)i + 0.5f) / 40.0f;
+        const float a = 6.2831853f * ((float)i + 0.5f) / 48.0f;
         const V3 n(std::cos(a), 0, std::sin(a)), t(-n.z, 0, n.x);
-        const V3 p = c + n * 15.75f;
-        const float hw = 0.42f;
-        drum.Quad(p - t * hw + V3(0, 30.7f, 0), p + t * hw + V3(0, 30.7f, 0), p + t * hw + V3(0, 34.6f, 0), p - t * hw + V3(0, 34.6f, 0), n);
+        const V3 p = c + n * 18.8f;
+        const float hw = 0.45f;
+        drum.Quad(p - t * hw + V3(0, 32.0f, 0), p + t * hw + V3(0, 32.0f, 0), p + t * hw + V3(0, 37.4f, 0), p - t * hw + V3(0, 37.4f, 0), n);
         for (int s = -1; s <= 1; s += 2)
         {
-            const V3 e = p + t * (hw * (float)s), back = e - n * 0.25f;
-            drum.Quad(e + V3(0, 30.7f, 0), back + V3(0, 30.7f, 0), back + V3(0, 34.6f, 0), e + V3(0, 34.6f, 0), t * (float)s);
+            const V3 e = p + t * (hw * (float)s), back = e - n * 0.3f;
+            drum.Quad(e + V3(0, 32.0f, 0), back + V3(0, 32.0f, 0), back + V3(0, 37.4f, 0), e + V3(0, 37.4f, 0), t * (float)s);
         }
     }
-    // Shallow cap: an ellipse quadrant from the top step up to the oculus.
+    // Saucer cap: an ellipse quadrant from radius 13.2 up to the oculus.
     std::vector<P2> cap;
-    const float rBase = 13.2f, yBase = 39.45f, rise = 7.6f, rOc = 4.1f;
-    const float aEnd = std::acos(rOc / rBase);
+    const float rBase = 13.2f, yBase = 46.65f, yTop = 51.06f, rOc = 4.35f;
+    const float aEnd = std::acos(rOc / rBase), rise = (yTop - yBase) / std::sin(aEnd);
     for (int i = 0; i <= 18; ++i)
     {
         const float a = aEnd * (float)i / 18.0f;
@@ -599,145 +963,175 @@ void BuildingTen(Builder& b, const Facades& f)
         }
         drum.Tube(pts, rr, 5);
     }
-    const float yOc = yBase + rise * std::sin(aEnd);
-    drum.Lathe(c, { { rOc, yOc - 0.2f }, { rOc + 0.55f, yOc }, { rOc + 0.55f, yOc + 0.55f }, { rOc + 0.2f, yOc + 0.75f }, { rOc - 0.15f, yOc + 0.75f } }, 64);
-    b.Static(kGlass, 0, c.z).Lathe(c, { { rOc - 0.15f, yOc + 0.72f }, { 2.0f, yOc + 1.45f }, { 0.0f, yOc + 1.75f } }, 48);
+    drum.Lathe(c, { { rOc, yTop - 0.2f }, { rOc + 0.5f, yTop }, { rOc + 0.5f, yTop + 0.3f }, { rOc + 0.15f, yTop + 0.35f }, { rOc - 0.15f, yTop + 0.35f } }, 64);
+    b.Static(kGlass, 0, c.z).Lathe(c, { { rOc - 0.15f, yTop + 0.32f }, { 2.0f, yTop + 0.9f }, { 0.0f, yTop + 1.1f } }, 48);
     MeshData& ribs = b.Static(kFrame, 0, c.z);
     for (int i = 0; i < 16; ++i)
     {
         const float th = 6.2831853f * (float)i / 16.0f;
-        ribs.Tube({ c + V3(std::cos(th) * (rOc - 0.15f), yOc + 0.76f, std::sin(th) * (rOc - 0.15f)), c + V3(std::cos(th) * 2.0f, yOc + 1.49f, std::sin(th) * 2.0f), c + V3(0, yOc + 1.8f, 0) }, { 0.07f, 0.07f, 0.07f }, 5);
+        ribs.Tube({ c + V3(std::cos(th) * (rOc - 0.15f), yTop + 0.36f, std::sin(th) * (rOc - 0.15f)), c + V3(std::cos(th) * 2.0f, yTop + 0.94f, std::sin(th) * 2.0f), c + V3(0, yTop + 1.14f, 0) }, { 0.07f, 0.07f, 0.07f }, 5);
     }
 
-    // Front steps: 21 risers up to the terrace.
-    for (int i = 0; i < 21; ++i)
-    {
-        const float z0 = 56.8f + 0.36f * (float)i, y0 = 0.15f * (float)i, y1 = y0 + 0.15f;
-        MeshData& g = b.Static(kGranite, 0, z0);
-        g.Quad({ -20.0f, y0, z0 }, { 20.0f, y0, z0 }, { 20.0f, y1 - 0.035f, z0 }, { -20.0f, y1 - 0.035f, z0 }, { 0, 0, -1 });
-        g.Box({ -20.0f, y1 - 0.035f, z0 - 0.04f }, { 20.0f, y1, z0 + 0.36f - (i < 20 ? 0.04f : 0.0f) }, 4 | 8 | 32);
-        b.Solid(-20.0f, z0, 20.0f, wallZ, 0.0f, y1);
-    }
-    b.Static(kGranite, 0, 68).Box({ -20.0f, 0, 64.3f }, { 20.0f, base, wallZ }, 4);
-    for (int s = -1; s <= 1; s += 2)
-    {
-        const float x0 = s < 0 ? -23.6f : 20.0f, x1 = s < 0 ? -20.0f : 23.6f, cx = (x0 + x1) * 0.5f;
-        MeshData& g = b.Static(kGranite, cx, 62);
-        g.Box({ x0, 0, 56.4f }, { x1, base + 0.35f, 67.2f }, 63 & ~8);
-        g.Box({ x0 - 0.15f, base + 0.35f, 56.25f }, { x1 + 0.15f, base + 0.6f, 67.25f });
-        b.Solid(x0, 56.4f, x1, 67.2f, 0, base + 0.6f);
-        MeshData& br = b.Static(kBronze, cx, 58);
-        br.Lathe({ cx, base + 0.6f, 58.0f }, { { 0.75f, 0 }, { 0.75f, 0.2f }, { 0.3f, 0.45f }, { 0.55f, 0.9f }, { 0.95f, 1.45f }, { 1.0f, 1.55f }, { 0.8f, 1.6f }, { 0.0f, 1.5f } }, 28);
-    }
-    // Collision for the building itself.
-    b.Solid(-20.4f, wallZ, 20.4f, 102.0f, 0, 30);
-    b.Solid(-37.8f, 67.2f, -20.3f, 102.0f, 0, 25);
-    b.Solid(20.3f, 67.2f, 37.8f, 102.0f, 0, 25);
-}
-
-void Wings(Builder& b, const Facades& f)
-{
-    const float half = kPi * 0.5f;
-    // Inner wings (Buildings 3 and 4), facing the court across the upper lawn.
-    f.Run(b, { -37.8f, 0, 16.8f }, -half, 12); // west, faces +X
-    f.Run(b, { 37.8f, 0, 67.2f }, half, 12);   // east, faces -X
-    // Step walls and outer wings (Buildings 1 and 2), opening toward the river.
-    f.Run(b, { -50.4f, 0, 16.8f }, 0.0f, 3);
-    f.Run(b, { 37.8f, 0, 16.8f }, 0.0f, 3);
-    f.Run(b, { -50.4f, 0, -63.0f }, -half, 19);
-    f.Run(b, { 50.4f, 0, 16.8f }, half, 19);
-    f.Run(b, { -71.4f, 0, -63.0f }, 0.0f, 5);
-    f.Run(b, { 50.4f, 0, -63.0f }, 0.0f, 5);
-
-    // Rooftops: skylight monitors and plant, so the wings read well from above.
-    Rng roof{ 31u };
-    for (int s = -1; s <= 1; s += 2)
-        for (int i = 0; i < 26; ++i)
+    // Two flights of seven 15 cm risers with a landing between them.
+    const float half = 21.9f, tread = 0.36f;
+    auto flight = [&](float z0, int first, int steps) {
+        for (int i = 0; i < steps; ++i)
         {
-            const bool inner = i < 12;
-            const float x = (float)s * (inner ? roof.R(40.0f, 41.5f) : roof.R(52.5f, 54.5f));
-            const float z = inner ? 20.0f + 6.4f * (float)i : -58.0f + 5.2f * (float)(i - 12);
-            const float h = roof.R(0.5f, 1.3f);
-            b.Static(kRoof, x, z).Box({ x - 0.9f, 20.4f, z }, { x + 0.9f, 20.4f + h, z + roof.R(1.6f, 3.6f) }, 63 & ~8);
-            if (i % 3 == 0) b.Static(kGlass, x, z).Box({ x - 0.7f, 20.4f + h, z + 0.2f }, { x + 0.7f, 20.75f + h, z + 1.4f }, 63 & ~8);
+            const float z = z0 + tread * (float)i, y0 = 0.15f * (float)(first + i), y1 = y0 + 0.15f;
+            MeshData& g = b.Static(kGranite, 0, z);
+            WallQuad(g, { -half, 0, z }, { half, 0, z }, y0, y1 - 0.035f, { 0, 0, -1 });
+            g.Box({ -half, y1 - 0.035f, z - 0.04f }, { half, y1, z + 0.02f }, 8 | 32);
+            const float back = i + 1 < steps ? z + tread - 0.04f : (first ? kBackWall : z + tread + 1.9f);
+            g.Box({ -half, y1 - 0.01f, z - 0.04f }, { half, y1, back }, 4);
+            b.Solid(-half, z, half, kBackWall, 0.0f, y1);
         }
+    };
+    flight(57.6f, 0, 7);
+    flight(62.0f, 7, 7);
     for (int s = -1; s <= 1; s += 2)
     {
-        auto sx = [&](float a, float c, float& lo, float& hi) { lo = s < 0 ? -c : a; hi = s < 0 ? -a : c; };
-        float x0, x1;
-        const int outerFace = s < 0 ? 2 : 1;
-        sx(38.2f, 58.0f, x0, x1);
-        b.Static(kRoof, (float)s * 48, 60).Box({ x0, 20.0f, 17.2f }, { x1, 20.4f, 100.0f }, 4);
-        b.Static(kStone, (float)s * 48, 60).Box({ x0, 0, 17.2f }, { x1, 20.6f, 100.0f }, 16 | outerFace);
-        sx(50.8f, 71.4f, x0, x1);
-        b.Static(kRoof, (float)s * 60, -23).Box({ x0, 20.0f, -62.6f }, { x1, 20.4f, 17.2f }, 4);
-        b.Static(kStone, (float)s * 60, -23).Box({ x0, 0, -62.6f }, { x1, 20.6f, 17.2f }, outerFace);
-        sx(37.8f, 72.0f, x0, x1);
-        b.Solid(x0, 16.8f, x1, 102.0f, 0, 21);
-        sx(50.4f, 72.0f, x0, x1);
-        b.Solid(x0, -63.0f, x1, 16.8f, 0, 21);
-        // Set back upper storeys give the roofline some depth.
-        sx(43.0f, 56.0f, x0, x1);
-        Block(b, x0, x1, 30.0f, 66.0f, 20.2f, 24.2f, 0.5f);
-        sx(56.0f, 68.0f, x0, x1);
-        Block(b, x0, x1, -48.0f, 2.0f, 20.2f, 23.8f, 0.5f);
+        const float x0 = s < 0 ? -25.4f : 21.9f, x1 = s < 0 ? -21.9f : 25.4f, cx = (x0 + x1) * 0.5f;
+        MeshData& g = b.Static(kGranite, cx, 62);
+        g.Box({ x0, 0, 57.2f }, { x1, base + 0.35f, 67.2f }, 63 & ~8);
+        g.Box({ x0 - 0.15f, base + 0.35f, 57.05f }, { x1 + 0.15f, base + 0.6f, 67.25f });
+        b.Solid(x0 - 0.15f, 57.05f, x1 + 0.15f, 67.25f, 0, base + 1.4f);
+        b.Static(kBronze, cx, 59).Lathe({ cx, base + 0.6f, 59.0f }, { { 0.55f, 0 }, { 0.55f, 0.15f }, { 0.22f, 0.32f }, { 0.4f, 0.65f }, { 0.7f, 1.05f }, { 0.74f, 1.12f }, { 0.58f, 1.16f }, { 0.0f, 1.08f } }, 40);
     }
 }
 
 // ---------------------------------------------------------------------------
+constexpr float kShore = -178.0f; // north bank of the Charles
+constexpr float kPoolZ0 = -18.0f, kPoolZ1 = 38.0f, kPoolX = 4.9f;
+
+// A flat ribbon along a polyline, with round-ish joints.
+void Ribbon(Builder& b, const Look& look, const Outline& line, float width, float y)
+{
+    const float h = width * 0.5f;
+    for (size_t i = 0; i + 1 < line.size(); ++i)
+    {
+        const P2 p = line[i], q = line[i + 1];
+        const float dx = q.a - p.a, dz = q.b - p.b, l = std::sqrt(dx * dx + dz * dz);
+        if (l < 0.05f) continue;
+        const float tx = dx / l, tz = dz / l;
+        const int parts = 1 + (int)(l / 20.0f);
+        for (int k = 0; k < parts; ++k)
+        {
+            const float s0 = l * (float)k / (float)parts - (k ? 0.0f : h * 0.6f);
+            const float s1 = l * (float)(k + 1) / (float)parts + (k + 1 < parts ? 0.0f : h * 0.6f);
+            const V3 a(p.a + tx * s0, y, p.b + tz * s0), c(p.a + tx * s1, y, p.b + tz * s1), side(-tz * h, 0, tx * h);
+            b.Static(look, a.x, a.z).Quad(a - side, c - side, c + side, a + side, { 0, 1, 0 });
+        }
+    }
+}
+
 void Ground(Builder& b)
 {
-    const float xs[] = { -460, -240, -120, -100, -72, -50.4f, -38, -36, -23.6f, -20, -15.6f, -12, -7, -5.4f, -4.9f, 4.9f, 5.4f, 7, 12, 15.6f, 20, 23.6f, 36, 38, 50.4f, 72, 100, 120, 240, 460 };
-    const float zs[] = { -620, -430, -418, -330, -240, -150, -101, -95, -92, -83, -80, -72, -66, -48, -46.5f, -44.5f, -44, -38, -24, -12, 0, 12, 17.5f, 18, 18.5f, 24, 36, 45, 52, 57, 72, 102, 170, 300, 460 };
     const Look road{ M_ROAD, { 0.05f, 0.05f, 0.055f }, 0.9f };
     const Look lawn{ M_LAWN, { 0.08f, 0.14f, 0.03f }, 0.95f };
     const Look water{ M_WATER, { 0.01f, 0.02f, 0.02f }, 0.03f };
-    for (size_t j = 0; j + 1 < sizeof(zs) / sizeof(float); ++j)
-        for (size_t i = 0; i + 1 < sizeof(xs) / sizeof(float); ++i)
+    const Look mark{ 22, { 0.55f, 0.53f, 0.45f }, 0.8f };
+    auto plane = [&](const Look& look, float x0, float x1, float z0, float z1, float y, float cell) {
+        for (float z = z0; z < z1; z += cell)
+            for (float x = x0; x < x1; x += cell)
+            {
+                const float xa = x, xb = min(x + cell, x1), za = z, zb = min(z + cell, z1);
+                b.Static(look, (xa + xb) * 0.5f, (za + zb) * 0.5f).Quad({ xa, y, za }, { xb, y, za }, { xb, y, zb }, { xa, y, zb }, { 0, 1, 0 });
+            }
+    };
+    plane(kPaver, -500, 500, kShore, 460, 0.0f, 48.0f);
+    plane(road, -900, 900, -900, -560, 0.0f, 300.0f);
+    plane(water, -900, 900, -560, kShore, RIVER_Y, 190.0f);
+    for (const survey::Shape& g : survey::grass)
+    {
+        const Outline o = Points(g);
+        Cap(b.Static(lawn, o[0].a, o[0].b), o, 0.012f);
+    }
+    for (const survey::Path& p : survey::paths) Ribbon(b, kPaver, Points(p.line), p.width, 0.024f);
+    for (const survey::Road& r : survey::roads)
+    {
+        const Outline line = Points(r.line);
+        Ribbon(b, road, line, r.width, 0.036f);
+        if (!r.traffic || r.width < 8.0f) continue;
+        // Dashed centre or lane line.
+        float carry = 0;
+        for (size_t i = 0; i + 1 < line.size(); ++i)
         {
-            const float x0 = xs[i], x1 = xs[i + 1], z0 = zs[j], z1 = zs[j + 1];
-            const float x = (x0 + x1) * 0.5f, z = (z0 + z1) * 0.5f, ax = std::fabs(x);
-            Look look = lawn;
-            float y = 0.0f;
-            if (z < -101 && z > -418) { look = water; y = RIVER_Y; }
-            else if (z < -418) look = road;
-            else if (z < -95) look = kPaver;
-            else if (z < -83 && z > -92) look = road;
-            else if (z < -80) look = kPaver;
-            else if (ax > 100 || z > 102) look = road;
-            else if (ax < 4.9f && z > -44 && z < 18) { look = water; y = WATER_Y; }
-            else if (ax < 7.0f && z > -48 && z < 24) look = kPaver;
-            else if (ax > 12.0f && ax < 20.0f && z > -72 && z < 57) look = kPaver;
-            else if (z > 45 && z < 57 && ax < 36) look = kPaver;
-            else if (z > -72 && z < -66 && ax < 50) look = kPaver;
-            else if (z > 36 && z < 45 && ax < 12) look = kPaver;
-            else if (ax > 36 && ax < 38 && z > 18) look = kPaver;
-            b.Static(look, x, z).Quad({ x0, y, z0 }, { x1, y, z0 }, { x1, y, z1 }, { x0, y, z1 }, { 0, 1, 0 });
+            const float dx = line[i + 1].a - line[i].a, dz = line[i + 1].b - line[i].b, l = std::sqrt(dx * dx + dz * dz);
+            for (; carry < l - 3.0f; carry += 9.0f)
+            {
+                if (carry < 0) continue;
+                const float t0 = carry / l, t1 = (carry + 3.0f) / l;
+                Ribbon(b, mark, { { line[i].a + dx * t0, line[i].b + dz * t0 }, { line[i].a + dx * t1, line[i].b + dz * t1 } }, 0.14f, 0.048f);
+            }
+            carry -= l;
         }
-    // Pool coping and basin walls.
-    MeshData& g = b.Static(kGranite, 0, -10);
-    g.Box({ -5.4f, 0, -44.5f }, { -4.9f, 0.24f, 18.5f }, 63 & ~8);
-    g.Box({ 4.9f, 0, -44.5f }, { 5.4f, 0.24f, 18.5f }, 63 & ~8);
-    g.Box({ -4.9f, 0, -44.5f }, { 4.9f, 0.24f, -44.0f }, 4 | 16 | 32);
-    g.Box({ -4.9f, 0, 18.0f }, { 4.9f, 0.24f, 18.5f }, 4 | 16 | 32);
-    b.Solid(-5.4f, -44.5f, -4.9f, 18.5f, 0, 0.6f);
-    b.Solid(4.9f, -44.5f, 5.4f, 18.5f, 0, 0.6f);
-    b.Solid(-4.9f, -44.5f, 4.9f, -44.0f, 0, 0.6f);
-    b.Solid(-4.9f, 18.0f, 4.9f, 18.5f, 0, 0.6f);
+    }
+    // Reflecting pool down the middle of the court. Artistic licence: the real lawn has none.
+    plane(water, -kPoolX, kPoolX, kPoolZ0, kPoolZ1, WATER_Y, 14.0f);
+    MeshData& g = b.Static(kGranite, 0, 10);
+    const float o = kPoolX + 0.5f;
+    g.Box({ -o, 0, kPoolZ0 - 0.5f }, { -kPoolX, 0.24f, kPoolZ1 + 0.5f }, 63 & ~8);
+    g.Box({ kPoolX, 0, kPoolZ0 - 0.5f }, { o, 0.24f, kPoolZ1 + 0.5f }, 63 & ~8);
+    g.Box({ -kPoolX, 0, kPoolZ0 - 0.5f }, { kPoolX, 0.24f, kPoolZ0 }, 4 | 16 | 32);
+    g.Box({ -kPoolX, 0, kPoolZ1 }, { kPoolX, 0.24f, kPoolZ1 + 0.5f }, 4 | 16 | 32);
+    b.Solid(-o, kPoolZ0 - 0.5f, o, kPoolZ1 + 0.5f, 0, 1.4f);
     // River embankment.
-    b.Solid(-460, -101.6f, 460, -99.0f, 0, 1.2f);
-    MeshData& wall = b.Static(kGranite, 0, -101);
-    wall.Box({ -460, RIVER_Y - 0.5f, -101.6f }, { 460, 0.35f, -101.0f }, 4 | 32 | 16);
-    wall.Box({ -460, RIVER_Y - 0.5f, -418.0f }, { 460, 0.3f, -417.4f }, 4 | 16);
+    MeshData& wall = b.Static(kGranite, 0, kShore);
+    wall.Box({ -900, RIVER_Y - 0.5f, kShore - 0.6f }, { 900, 0.35f, kShore }, 4 | 32 | 16);
+    wall.Box({ -900, RIVER_Y - 0.5f, -560.0f }, { 900, 0.3f, -559.4f }, 4 | 16);
 
-    b.campus.pool.point = { 0, WATER_Y, -13 };
+    b.campus.pool.point = { 0, WATER_Y, 0.5f * (kPoolZ0 + kPoolZ1) };
     b.campus.pool.normal = { 0, 1, 0 };
-    b.campus.pool.boundsMin = { -4.9f, WATER_Y, -44.0f };
-    b.campus.pool.boundsMax = { 4.9f, WATER_Y, 18.0f };
-    b.campus.river.point = { 0, RIVER_Y, -260 };
+    b.campus.pool.boundsMin = { -kPoolX, WATER_Y, kPoolZ0 };
+    b.campus.pool.boundsMax = { kPoolX, WATER_Y, kPoolZ1 };
+    b.campus.river.point = { 0, RIVER_Y, -360 };
     b.campus.river.normal = { 0, 1, 0 };
-    b.campus.river.boundsMin = { -460, RIVER_Y, -418 };
-    b.campus.river.boundsMax = { 460, RIVER_Y, -101 };
+    b.campus.river.boundsMin = { -900, RIVER_Y, -560 };
+    b.campus.river.boundsMax = { 900, RIVER_Y, kShore };
+
+    // Where grass grows and how tall it stands, from the same survey.
+    Campus::GrassMap& map = b.campus.grass;
+    map.originX = -150;
+    map.originZ = -180;
+    map.cellSize = 0.5f;
+    map.width = 600;
+    map.depth = 640;
+    map.density.assign((size_t)map.width * map.depth, 0);
+    map.height.assign((size_t)map.width * map.depth, 0.0f);
+    auto stamp = [&](float x0, float z0, float x1, float z1, auto&& fn) {
+        const int i0 = max(0, (int)((x0 - map.originX) / map.cellSize)), i1 = min(map.width - 1, (int)((x1 - map.originX) / map.cellSize));
+        const int j0 = max(0, (int)((z0 - map.originZ) / map.cellSize)), j1 = min(map.depth - 1, (int)((z1 - map.originZ) / map.cellSize));
+        for (int j = j0; j <= j1; ++j)
+            for (int i = i0; i <= i1; ++i)
+                fn((size_t)j * map.width + i, map.originX + ((float)i + 0.5f) * map.cellSize, map.originZ + ((float)j + 0.5f) * map.cellSize);
+    };
+    for (const survey::Shape& s : survey::grass)
+    {
+        const Outline shape = Points(s);
+        float x0 = 1e9f, x1 = -1e9f, z0 = 1e9f, z1 = -1e9f;
+        for (const P2& p : shape) { x0 = min(x0, p.a); x1 = max(x1, p.a); z0 = min(z0, p.b); z1 = max(z1, p.b); }
+        stamp(x0, z0, x1, z1, [&](size_t k, float x, float z) {
+            if (!Inside(shape, x, z)) return;
+            map.density[k] = 255;
+            // Mown court lawns are short; verges toward the river grow longer.
+            map.height[k] = z < -100.0f ? 0.16f : (std::fabs(x) < 50 && z > -80 ? 0.05f : 0.09f);
+        });
+    }
+    for (const survey::Point& t : survey::trees) // longer around tree bases
+        stamp(t.x - 1.2f, t.z - 1.2f, t.x + 1.2f, t.z + 1.2f, [&](size_t k, float x, float z) {
+            if (map.density[k] && (x - t.x) * (x - t.x) + (z - t.z) * (z - t.z) < 1.44f) map.height[k] = 0.18f;
+        });
+    auto clear = [&](const Outline& line, float width) {
+        const float h = width * 0.5f;
+        for (size_t i = 0; i + 1 < line.size(); ++i)
+            stamp(min(line[i].a, line[i + 1].a) - h, min(line[i].b, line[i + 1].b) - h, max(line[i].a, line[i + 1].a) + h, max(line[i].b, line[i + 1].b) + h,
+                  [&](size_t k, float x, float z) {
+                      if (SegmentDistance(x, z, line[i].a, line[i].b, line[i + 1].a, line[i + 1].b) < h) map.density[k] = 0;
+                  });
+    };
+    for (const survey::Path& p : survey::paths) clear(Points(p.line), p.width);
+    for (const survey::Road& r : survey::roads) clear(Points(r.line), r.width);
+    stamp(-kPoolX - 1.0f, kPoolZ0 - 1.0f, kPoolX + 1.0f, kPoolZ1 + 1.0f, [&](size_t k, float, float) { map.density[k] = 0; });
 }
 
 // ---------------------------------------------------------------------------
@@ -810,31 +1204,15 @@ void Planting(Builder& b)
     const TreeVariant trees[3] = { MakeTree(b, 0x1234567u, b.high), MakeTree(b, 0x89abcdfu, b.high), MakeTree(b, 0x5f3759dfu, b.high) };
     const TreeVariant farTree = MakeTree(b, 0x2468aceu, false);
     Rng r{ 77u };
-    auto place = [&](float x, float z, float scale) {
-        const int v = (int)(r.F() * 2.999f);
-        const TreeVariant& tree = z < -70 || std::fabs(x) > 40 ? farTree : trees[v];
-        const float yaw = r.R(0, 6.28f);
-        b.Instances(tree.wood, bark, { x, 0, z }, yaw, scale);
-        b.Instances(tree.leaves, leaf[(int)(r.F() * 2.999f)], { x, 0, z }, yaw, scale);
-        if (std::fabs(x) < 100 && z > -80) b.Post(x, z, 0.45f * scale, 0, 4);
-    };
-    for (int s = -1; s <= 1; s += 2)
+    for (const survey::Point& t : survey::trees)
     {
-        for (int i = 0; i < (int)TREE_COUNT; ++i)
-        {
-            const float z = TREE_Z0 + TREE_DZ * (float)i;
-            // Keep the sight line to the portico open near the building.
-            if (z < 42) place((float)s * TREE_X0 + r.R(-.4f, .4f), z + r.R(-.5f, .5f), r.R(0.86f, 1.08f));
-            if (z < 46) place((float)s * TREE_X1 + r.R(-.5f, .5f), z + 5.25f + r.R(-.6f, .6f), r.R(0.95f, 1.2f));
-        }
-        for (int i = 0; i < 4; ++i)
-            place((float)s * (43.5f + r.R(-1, 1)), -52.0f + 17.0f * (float)i, r.R(0.9f, 1.1f));
-    }
-    for (int i = -12; i <= 12; ++i) // Memorial Drive
-    {
-        const float x = 11.0f * (float)i + r.R(-2, 2);
-        if (std::fabs(x) > 24) place(x, -76.0f, r.R(0.75f, 0.95f));
-        if (std::fabs(x) > 14) place(x + 4, -97.5f, r.R(0.55f, 0.8f));
+        if (std::fabs(t.x) > 230 || t.z < -185 || t.z > 260) continue;
+        const bool near = std::fabs(t.x) < 45 && t.z > -80 && t.z < 70;
+        const TreeVariant& tree = near ? trees[(int)(r.F() * 2.999f)] : farTree;
+        const float yaw = r.R(0, 6.28f), scale = r.R(0.82f, 1.05f);
+        b.Instances(tree.wood, bark, { t.x, 0, t.z }, yaw, scale);
+        b.Instances(tree.leaves, leaf[(int)(r.F() * 2.999f)], { t.x, 0, t.z }, yaw, scale);
+        if (std::fabs(t.x) < 101 && t.z > -174 && t.z < 137) b.Post(t.x, t.z, 0.45f * scale, 0, 4);
     }
 
     // Grass blades on the lawns a walker sees up close.
@@ -864,20 +1242,18 @@ void Planting(Builder& b)
         }
         patches[v] = b.UploadInstanced(m);
     }
-    const float zMax = b.high ? 0.0f : -26.0f;
-    auto lawnAt = [](float x, float z) {
-        const float ax = std::fabs(x);
-        if (ax < 7.0f) return z > -66 && z < -48;
-        if (ax < 12.0f) return z > -66 && z < 36;
-        return ax > 20.0f && ax < 36.0f && z > -66 && z < 45;
+    const float zMax = b.high ? -2.0f : -28.0f;
+    const Campus::GrassMap& map = b.campus.grass;
+    auto lawnAt = [&](float x, float z) {
+        const int i = (int)((x - map.originX) / map.cellSize), j = (int)((z - map.originZ) / map.cellSize);
+        return i >= 0 && j >= 0 && i < map.width && j < map.depth && map.density[(size_t)j * map.width + i] > 0;
     };
-    for (float z = -65; z < zMax; z += 2.0f)
-        for (float x = -27; x <= 27; x += 2.0f)
+    for (float z = -75; z < zMax; z += 2.0f)
+        for (float x = -30; x <= 30; x += 2.0f)
         {
             // Every corner of the patch must be on grass.
             if (!(lawnAt(x - 0.98f, z - 0.98f) && lawnAt(x + 0.98f, z - 0.98f) && lawnAt(x - 0.98f, z + 0.98f) && lawnAt(x + 0.98f, z + 0.98f))) continue;
-            if (std::fabs(x) > 20 && z > -30) continue;
-            b.Instances(patches[(int)(r.F() * 2.999f)], blade, { x, 0, z }, (float)(int)(r.F() * 3.999f) * kPi * 0.5f, 1.0f, false);
+            b.Instances(patches[(int)(r.F() * 2.999f)], blade, { x, 0, z }, (float)(int)(r.F() * 3.999f) * kPi * 0.5f, 1.0f, 1.0f, false);
         }
     // Clipped hedges with a leafy surface.
     const Look hedge{ M_HEDGE, { 0.50f, 0.50f, 0.50f }, 0.8f };
@@ -896,13 +1272,11 @@ void Planting(Builder& b)
             const V3 along = normalize(V3(r.R(-1, 1), r.R(-1, 1), r.R(-1, 1)));
             m.Leaf(p, along * (0.065f * size), normalize(cross(along, nn)) * (0.04f * size), normalize(nn));
         }
-        b.Solid(x - 0.55f, z0, x + 0.55f, z1, 0, 0.98f);
+        b.Solid(x - 0.6f, z0, x + 0.6f, z1, 0, 1.4f);
     };
-    for (int s = -1; s <= 1; s += 2)
-    {
-        for (int i = 0; i < 4; ++i) hedgeRun((float)s * 35.4f, 18.5f + 11.6f * (float)i, 27.5f + 11.6f * (float)i);
-        for (int i = 0; i < 6; ++i) hedgeRun((float)s * 48.4f, -60.0f + 12.6f * (float)i, -49.5f + 12.6f * (float)i);
-    }
+    // Hedges at the foot of the court facades. Artistic licence.
+    for (int i = 0; i < 6; ++i) hedgeRun(-52.6f, -18.0f + 13.5f * (float)i, -7.0f + 13.5f * (float)i);
+    for (int i = 0; i < 6; ++i) hedgeRun(53.2f, -18.0f + 13.5f * (float)i, -7.0f + 13.5f * (float)i);
 }
 
 void Furniture(Builder& b)
@@ -922,7 +1296,7 @@ void Furniture(Builder& b)
     const auto pm = b.UploadInstanced(post), lm = b.UploadInstanced(lamp);
     auto addLamp = [&](float x, float z) {
         b.Instances(pm, kBronze, { x, 0, z });
-        b.Instances(lm, globe, { x, 0, z }, 0, 1, false);
+        b.Instances(lm, globe, { x, 0, z }, 0, 1, 1, false);
         b.Post(x, z, 0.28f, 0, 4);
         b.campus.lights.push_back({ { x, LAMP_Y, z }, { 1.0f, 0.66f, 0.34f }, 7.0f, 14.0f });
     };
@@ -933,6 +1307,10 @@ void Furniture(Builder& b)
     }
     for (int i = -3; i <= 2; ++i) // facade floods, matching the shader
         b.campus.lights.push_back({ { (float)i * 8.4f, 3.5f, 63.2f }, { 1.0f, 0.72f, 0.42f }, 2.6f, 30.0f });
+
+    // Surveyed street lamps outside the court (the court's own are artistic licence).
+    for (const survey::Point& p : survey::lamps)
+        if (std::fabs(p.x) < 180 && p.z > -185 && p.z < 230) addLamp(p.x, p.z);
 
     // Benches facing the pool.
     MeshData seat, legs;
@@ -952,44 +1330,40 @@ void Furniture(Builder& b)
             const float yaw = s < 0 ? -kPi * 0.5f : kPi * 0.5f; // open side faces the pool
             b.Instances(sm, wood, { x, 0, z }, yaw);
             b.Instances(lg, kBronze, { x, 0, z }, yaw);
-            b.Solid(x - 0.45f, z - 1.15f, x + 0.45f, z + 1.15f, 0, 1.0f);
+            b.Solid(x - 0.45f, z - 1.15f, x + 0.45f, z + 1.15f, 0, 1.4f);
         }
+    for (const survey::Point& p : survey::benches)
+    {
+        if (std::fabs(p.x) > 180 || p.z < -185 || p.z > 230) continue;
+        b.Instances(sm, wood, { p.x, 0, p.z }, 0.0f);
+        b.Instances(lg, kBronze, { p.x, 0, p.z }, 0.0f);
+        b.Solid(p.x - 1.15f, p.z - 0.45f, p.x + 1.15f, p.z + 0.45f, 0, 1.4f);
+    }
 }
 
 void Distance(Builder& b)
 {
     Rng r{ 99u };
     auto box = [&](const Look& look, float x, float z, float w, float d, float h) {
-        b.Static(look, 0, z < -200 ? -500.0f : 250.0f).Box({ x - w * 0.5f, 0, z - d * 0.5f }, { x + w * 0.5f, h, z + d * 0.5f }, 63 & ~8);
+        b.Static(look, 0, z).Box({ x - w * 0.5f, 0, z - d * 0.5f }, { x + w * 0.5f, h, z + d * 0.5f }, 63 & ~8);
     };
     const Look sky1{ M_SKYLINE, { 0.11f, 0.14f, 0.18f }, 0.5f }, sky2{ M_SKYLINE, { 0.20f, 0.15f, 0.12f }, 0.5f }, sky3{ M_SKYLINE, { 0.24f, 0.23f, 0.22f }, 0.5f };
     const Look* sky[3] = { &sky1, &sky2, &sky3 };
-    // Back Bay across the river, with a few towers.
-    for (float x = -430; x < 430; x += r.R(11, 24))
+    // Back Bay across the river, with a few towers. Massing is invented.
+    for (float x = -700; x < 700; x += r.R(11, 24))
     {
         const float h = r.F() < 0.08f ? r.R(55, 110) : r.R(9, 34);
-        box(*sky[(int)(r.F() * 2.999f)], x, -440 - r.R(0, 70), r.R(9, 20), r.R(10, 22), h);
+        box(*sky[(int)(r.F() * 2.999f)], x, -585 - r.R(0, 80), r.R(9, 20), r.R(10, 22), h);
     }
-    box(sky1, 118, -500, 24, 16, 150);
-    box(sky3, -165, -520, 26, 26, 118);
-    // Campus and city blocks around the court.
-    const Look brick{ M_BRICK, { 0.30f, 0.11f, 0.07f }, 0.9f };
-    for (int i = 0; i < 240; ++i)
-    {
-        const float x = r.R(-430, 430), z = r.R(118, 440);
-        if (x > 60 && x < 195 && z < 248) continue;
-        box(i % 3 ? *sky[(int)(r.F() * 2.999f)] : brick, x, z, r.R(16, 40), r.R(14, 30), r.R(9, 24));
-    }
-    for (int s = -1; s <= 1; s += 2)
-        for (int i = 0; i < 6; ++i)
-            box(i % 2 ? sky3 : brick, (float)s * r.R(110, 150), -50.0f + 30.0f * (float)i, r.R(20, 30), r.R(18, 26), r.R(12, 22));
-    for (int i = 0; i < 160; ++i)
-    {
-        const float x = (i % 2 ? 1.0f : -1.0f) * r.R(175, 440), z = r.R(-78, 115);
-        box(i % 3 ? *sky[(int)(r.F() * 2.999f)] : brick, x, z, r.R(16, 36), r.R(14, 30), r.R(8, 20));
-    }
+    box(sky1, 118, -720, 24, 16, 200);
+    box(sky3, -165, -760, 30, 30, 160);
+}
 
-    // A loose evocation of the Stata Center: leaning metal and brick volumes.
+void StataCentre(Builder& b, float cx, float cz)
+{
+    // Leaning drums and prisms where the survey puts the Stata Center; the forms are loose.
+    Rng r{ 99u };
+    const Look brick{ M_BRICK, { 0.30f, 0.11f, 0.07f }, 0.9f };
     const Look steel{ M_METAL, { 0.55f, 0.57f, 0.60f }, 0.3f }, copper{ M_METAL, { 0.55f, 0.38f, 0.22f }, 0.35f };
     // Volumes that lean and twist as they rise: a mix of rounded drums and skewed prisms,
     // with strip windows on the brick ones.
@@ -997,10 +1371,10 @@ void Distance(Builder& b)
     for (int i = 0; i < 17; ++i)
     {
         const bool tall = i < 7;
-        const float x = 135 + r.R(-34, 34), z = 195 + (tall ? r.R(0, 30) : r.R(-32, 2));
+        const float x = cx + r.R(-30, 30), z = cz + (tall ? r.R(0, 24) : r.R(-24, 2));
         const float h = tall ? r.R(26, 46) : r.R(10, 22), w = r.R(4.5f, 8.5f);
         const Look& look = i % 3 == 0 ? brick : (i % 3 == 1 ? steel : copper);
-        MeshData& m = b.Static(look, 135, 195);
+        MeshData& m = b.Static(look, cx, cz);
         const int sides = i % 4 == 1 ? 20 : 4;
         const int levels = 7;
         const float phase = r.R(0, 1.57f), twist = r.R(-0.45f, 0.45f), leanX = r.R(-5, 5), leanZ = r.R(-6, 2), bulge = r.R(-0.18f, 0.28f), slope = r.R(-3.5f, 3.5f);
@@ -1021,7 +1395,7 @@ void Distance(Builder& b)
                 m.Quad(p0, p1, p2, p3, n);
                 if (look.id == M_BRICK || i % 5 == 2) // ribbon window just proud of the wall
                 {
-                    MeshData& g = b.Static(warmGlass, 135, 195);
+                    MeshData& g = b.Static(warmGlass, cx, cz);
                     const V3 o = n * 0.07f;
                     g.Quad(lerp(p0, p3, 0.3f) + o, lerp(p1, p2, 0.3f) + o, lerp(p1, p2, 0.72f) + o, lerp(p0, p3, 0.72f) + o, n);
                 }
@@ -1036,7 +1410,6 @@ void Distance(Builder& b)
             m.Tri(q, q + 1, q + 2);
         }
     }
-    box(brick, 135, 195, 82, 64, 7.0f);
 }
 
 void SkyDome(Builder& b)
@@ -1059,7 +1432,7 @@ void SkyDome(Builder& b)
             m.Tri(q, q + cols + 2, q + cols + 1);
         }
     const Look sky{ M_SKY, { 0, 0, 0 }, 1.0f };
-    b.Instances(b.Upload(m), sky, { 0, 0, 0 }, 0, 1, false);
+    b.Instances(b.Upload(m), sky, { 0, 0, 0 }, 0, 1, 1, false);
 }
 
 } // namespace
@@ -1074,9 +1447,8 @@ void Campus::Build(Scene& scene, Quality q)
     quality = q;
     Builder b{ scene, *this, q == Quality::High, {} };
 
-    Facades facades{ MakeBay(b), MakePilaster(b) };
-    BuildingTen(b, facades);
-    Wings(b, facades);
+    City(b);
+    BuildingTen(b);
     Ground(b);
     Planting(b);
     Furniture(b);
@@ -1101,17 +1473,18 @@ void Campus::Build(Scene& scene, Quality q)
         l.range = 0.001f;
     }
     SetTimeOfDay(scene, 15.8f);
+    spawn = { 0.0f, 1.7f, -50.0f };
 
     flythrough = {
-        { 0.0f, { 0.0f, 1.5f, -51.0f }, { 0.0f, 13.0f, 66.0f }, 58 },
-        { 7.0f, { -0.5f, 1.6f, -40.0f }, { 0.0f, 19.0f, 75.0f }, 55 },
-        { 14.0f, { -14.0f, 2.2f, -16.0f }, { 2.0f, 17.0f, 70.0f }, 55 },
-        { 21.0f, { -16.5f, 6.0f, 20.0f }, { 2.0f, 16.0f, 68.0f }, 55 },
-        { 28.0f, { -15.0f, 5.2f, 50.0f }, { -2.0f, 17.5f, 68.0f }, 60 },
-        { 35.0f, { -2.1f, 5.0f, 63.0f }, { 8.0f, 15.0f, 70.0f }, 68 },
-        { 42.0f, { 17.0f, 9.0f, 45.0f }, { -4.0f, 22.0f, 75.0f }, 58 },
-        { 50.0f, { 12.0f, 34.0f, -5.0f }, { 0.0f, 28.0f, 85.0f }, 50 },
-        { 58.0f, { 0.0f, 20.0f, -52.0f }, { 0.0f, 18.0f, 66.0f }, 52 },
+        { 0.0f, { 0.0f, 1.6f, -66.0f }, { 0.0f, 18.0f, 70.0f }, 55 },
+        { 7.0f, { -1.0f, 1.7f, -34.0f }, { 0.0f, 19.0f, 75.0f }, 55 },
+        { 14.0f, { -16.0f, 2.4f, -6.0f }, { 2.0f, 19.0f, 75.0f }, 55 },
+        { 21.0f, { -17.0f, 6.0f, 24.0f }, { 2.0f, 17.0f, 70.0f }, 55 },
+        { 28.0f, { -14.0f, 4.6f, 50.0f }, { -2.0f, 17.5f, 68.0f }, 60 },
+        { 35.0f, { -2.2f, 4.2f, 62.6f }, { 8.0f, 13.0f, 70.0f }, 68 },
+        { 42.0f, { 30.0f, 12.0f, 30.0f }, { -4.0f, 26.0f, 90.0f }, 58 },
+        { 50.0f, { 24.0f, 52.0f, -50.0f }, { 0.0f, 30.0f, 90.0f }, 50 },
+        { 58.0f, { 0.0f, 24.0f, -110.0f }, { 0.0f, 20.0f, 70.0f }, 48 },
     };
 
     // Statistics.
@@ -1154,56 +1527,74 @@ bool Campus::Move(Float3& position, Float3 velocity, float dt)
     const float eye = 1.7f, radius = 0.35f, stepUp = 0.45f;
     dt = min(max(dt, 0.0f), 0.1f);
     float feet = position.y - eye;
+
+    // Only the obstacles near this move.
+    const float reach = radius + 2.0f + (std::fabs(velocity.x) + std::fabs(velocity.z)) * dt;
+    const float px = position.x, pz = position.z;
+    static thread_local std::vector<const Box*> nearBoxes;
+    static thread_local std::vector<const Segment*> nearWalls;
+    static thread_local std::vector<const Post*> nearPosts;
+    nearBoxes.clear();
+    nearWalls.clear();
+    nearPosts.clear();
+    for (const Box& b : boxes)
+        if (b.x0 < px + reach && b.x1 > px - reach && b.z0 < pz + reach && b.z1 > pz - reach) nearBoxes.push_back(&b);
+    for (const Segment& w : walls)
+        if (min(w.x0, w.x1) < px + reach && max(w.x0, w.x1) > px - reach && min(w.z0, w.z1) < pz + reach && max(w.z0, w.z1) > pz - reach) nearWalls.push_back(&w);
+    for (const Post& p : posts)
+        if (std::fabs(p.x - px) < reach + p.radius && std::fabs(p.z - pz) < reach + p.radius) nearPosts.push_back(&p);
+
     auto groundAt = [&](float x, float z, float from) {
         float g = 0.0f;
-        for (const Box& b : boxes)
-            if (x > b.x0 - 0.1f && x < b.x1 + 0.1f && z > b.z0 - 0.1f && z < b.z1 + 0.1f && b.y1 <= from + stepUp) g = max(g, b.y1);
+        for (const Box* b : nearBoxes)
+            if (x > b->x0 - 0.1f && x < b->x1 + 0.1f && z > b->z0 - 0.1f && z < b->z1 + 0.1f && b->y1 <= from + stepUp) g = max(g, b->y1);
         return g;
     };
     const int steps = 1 + (int)(std::sqrt(velocity.x * velocity.x + velocity.z * velocity.z) * dt / 0.15f);
     const float h = dt / (float)steps;
     bool grounded = false;
-    if (velocity.y > 0.0f && feet <= groundAt(position.x, position.z, feet) + 0.02f) verticalSpeed = velocity.y;
+    if ((velocity.y > 0.0f || jumpRequested) && verticalSpeed <= 0.0f && feet <= groundAt(position.x, position.z, feet) + 0.02f)
+        verticalSpeed = velocity.y > 0.0f ? velocity.y : jumpSpeed;
+    jumpRequested = false;
     for (int s = 0; s < steps; ++s)
     {
         float x = position.x + velocity.x * h, z = position.z + velocity.z * h;
-        for (int pass = 0; pass < 2; ++pass)
+        // Pushes out of a circle of radius r around the closest point (cx, cz).
+        auto push = [&](float cx, float cz, float r) {
+            const float dx = x - cx, dz = z - cz, d2 = dx * dx + dz * dz;
+            if (d2 >= r * r || d2 < 1e-8f) return;
+            const float d = std::sqrt(d2);
+            x = cx + dx / d * r;
+            z = cz + dz / d * r;
+        };
+        for (int pass = 0; pass < 4; ++pass)
         {
-            for (const Box& b : boxes)
+            for (const Box* b : nearBoxes)
             {
-                if (b.y1 <= feet + stepUp || b.y0 >= feet + eye) continue;
-                const float cx = clamp(x, b.x0, b.x1), cz = clamp(z, b.z0, b.z1);
-                const float dx = x - cx, dz = z - cz, d2 = dx * dx + dz * dz;
-                if (d2 >= radius * radius) continue;
-                if (d2 > 1e-8f)
+                if (b->y1 <= feet + stepUp || b->y0 >= feet + eye) continue;
+                if (x > b->x0 && x < b->x1 && z > b->z0 && z < b->z1) // inside: leave by the nearest side
                 {
-                    const float d = std::sqrt(d2);
-                    x = cx + dx / d * radius;
-                    z = cz + dz / d * radius;
+                    const float l = x - b->x0, r = b->x1 - x, n = z - b->z0, f = b->z1 - z, m = min(min(l, r), min(n, f));
+                    if (m == l) x = b->x0 - radius;
+                    else if (m == r) x = b->x1 + radius;
+                    else if (m == n) z = b->z0 - radius;
+                    else z = b->z1 + radius;
                 }
-                else // centre is inside: leave by the nearest side
-                {
-                    const float l = x - b.x0, r = b.x1 - x, n = z - b.z0, f = b.z1 - z, m = min(min(l, r), min(n, f));
-                    if (m == l) x = b.x0 - radius;
-                    else if (m == r) x = b.x1 + radius;
-                    else if (m == n) z = b.z0 - radius;
-                    else z = b.z1 + radius;
-                }
+                else
+                    push(clamp(x, b->x0, b->x1), clamp(z, b->z0, b->z1), radius);
             }
-            for (const Post& p : posts)
+            for (const Segment* w : nearWalls)
             {
-                if (p.y1 <= feet + stepUp || p.y0 >= feet + eye) continue;
-                const float dx = x - p.x, dz = z - p.z, d2 = dx * dx + dz * dz, r = radius + p.radius;
-                if (d2 < r * r && d2 > 1e-8f)
-                {
-                    const float d = std::sqrt(d2);
-                    x = p.x + dx / d * r;
-                    z = p.z + dz / d * r;
-                }
+                if (w->y1 <= feet + stepUp || w->y0 >= feet + eye) continue;
+                const float dx = w->x1 - w->x0, dz = w->z1 - w->z0, l2 = dx * dx + dz * dz;
+                const float t = l2 > 0 ? clamp(((x - w->x0) * dx + (z - w->z0) * dz) / l2, 0.0f, 1.0f) : 0.0f;
+                push(w->x0 + dx * t, w->z0 + dz * t, w->radius);
             }
+            for (const Post* p : nearPosts)
+                if (p->y1 > feet + stepUp && p->y0 < feet + eye) push(p->x, p->z, radius + p->radius);
         }
-        position.x = clamp(x, -99.0f, 99.0f);
-        position.z = clamp(z, -100.0f, 101.0f);
+        position.x = clamp(x, -100.0f, 100.0f);
+        position.z = clamp(z, -172.0f, 135.0f);
 
         const float ground = groundAt(position.x, position.z, feet);
         verticalSpeed -= 9.81f * h;
