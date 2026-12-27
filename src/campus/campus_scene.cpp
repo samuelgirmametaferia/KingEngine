@@ -200,7 +200,12 @@ public:
 
     void OnKeyPressed(Scene& scene, uint32_t key) override
     {
-        if (key == 'N')
+        if (key == VK_SPACE)
+        {
+            mCampus.RequestJump();
+            mHold = false;
+        }
+        else if (key == 'N')
             SetHours(scene, std::fmod(mHours + 1.0f, 24.0f), true);
         else if (key == 'F')
             ToggleFlight(scene);

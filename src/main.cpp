@@ -835,6 +835,7 @@ static int RunApp(const king::demo::AppOptions& options, HINSTANCE hInstance, in
 #endif
             overlay.Heading("Controls");
             overlay.Text("WASD move, Shift run");
+            overlay.Text("Space jump");
             overlay.Text("Click look, Esc free");
             overlay.Text("Arrows turn");
             overlay.Text("H hide this panel");
