@@ -32,6 +32,10 @@ Models in models/, converted with src/campus/tools/convert_model.py (simplified,
 | bench.kmesh | https://polyhaven.com/a/modular_street_seating |
 | shrub0.kmesh to shrub3.kmesh | https://polyhaven.com/a/shrub_02 |
 
+| File | Source and licence |
+|---|---|
+| oak0.kmesh to oak2.kmesh | "Oak trees pack (17var, LODs, seasons, gameready)" by LOLIPOP, https://sketchfab.com/3d-models/a5e4e64f9f1d4089bdcc6170a9333393, licence CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/). Changed: three summer trees; the textured leaf cards are replaced by individual flat leaves, and the files reduced. |
+
 stars.png is baked by tools/bake_stars.swift from the 4K celestial star map of
 Deep Star Maps 2020, https://svs.gsfc.nasa.gov/4851. Credit: NASA/Goddard Space
 Flight Center Scientific Visualization Studio. Gaia DR2: ESA/Gaia/DPAC.

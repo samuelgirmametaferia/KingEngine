@@ -9,7 +9,7 @@
 namespace king::campus
 {
 
-enum ModelSlot { kModelWood, kModelIron, kModelLeaf, kModelBark, kModelGlass, kModelPlain };
+enum ModelSlot { kModelWood, kModelIron, kModelLeaf, kModelBark, kModelGlass, kModelPlain, kModelTrunk };
 
 struct ModelPart
 {

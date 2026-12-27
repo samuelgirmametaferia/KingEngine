@@ -1329,6 +1329,7 @@ Placed LoadPlaced(Builder& b, const char* name)
         if (part.slot == kModelIron) look = { M_METAL, { 0.03f, 0.032f, 0.034f }, 0.4f };
         // The leaf and bark shading multiplies a green or brown of its own by twice the tint.
         if (part.slot == kModelLeaf) look = { M_LEAF, { c.x * 3.6f, c.y * 3.3f, c.z * 5.0f }, 0.6f };
+        if (part.slot == kModelTrunk) look = { M_BARK, { c.x, c.y, c.z }, 0.95f };
         if (part.slot == kModelBark) look = { M_BARK, { c.x * 0.8f, c.y * 0.8f, c.z * 0.8f }, 0.95f };
         Placed::Part placed{ look, {} };
         for (int level = 0; level < kLodLevels; ++level)
@@ -1372,6 +1373,8 @@ void Planting(Builder& b)
         }
     Look tip[kTreeKinds];
     for (int k = 0; k < kTreeKinds; ++k) tip[k] = { M_LEAF, { leaf[k].tint.x * 1.45f, leaf[k].tint.y * 1.3f, leaf[k].tint.z * 0.8f }, 0.6f };
+    // Scanned oaks line the court; the procedural trees stand everywhere else and are the fallback.
+    const Placed oaks[3] = { LoadPlaced(b, "oak0"), LoadPlaced(b, "oak1"), LoadPlaced(b, "oak2") };
     Rng r{ 77u };
     for (const survey::Point& t : survey::trees)
     {
@@ -1384,6 +1387,13 @@ void Planting(Builder& b)
         const float yaw = r.R(0, 6.28f), scale = r.R(0.82f, 1.05f);
         const int level = StartLevel(t.x, t.z, 32.0f, 85.0f);
         const V3 p(t.x, 0, t.z);
+        const Placed& oak = oaks[(int)(yaw * 3.0f) % 3];
+        if (std::fabs(t.x) < 60 && t.z > -80 && t.z < 72 && oak)
+        {
+            Place(b, oak, p, yaw, scale * 1.08f, 30.0f, 85.0f);
+            b.Post(t.x, t.z, 0.55f * scale, 0, 4);
+            continue;
+        }
         Detailed(b, wood[kind][v], kind == 3 ? birchBark : bark, p, yaw, scale, level, 32.0f, 85.0f);
         Detailed(b, leaves[kind][v], leaf[kind], p, yaw, scale, level, 32.0f, 85.0f);
         Detailed(b, tips[kind][v], tip[kind], p, yaw, scale, level, 32.0f, 85.0f);
