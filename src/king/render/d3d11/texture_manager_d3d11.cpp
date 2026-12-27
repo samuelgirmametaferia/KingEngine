@@ -1,9 +1,13 @@
 #include "texture_manager_d3d11.h"
 
+#ifdef _WIN32
 #include <wincodec.h>
+#endif
 #include <vector>
 
+#ifdef _WIN32
 #pragma comment(lib, "windowscodecs.lib")
+#endif
 
 namespace king::render::d3d11
 {
@@ -123,6 +127,7 @@ ID3D11ShaderResourceView* TextureManagerD3D11::CreateTextureFromRgba8(const uint
     return srv;
 }
 
+#ifdef _WIN32
 bool TextureManagerD3D11::LoadWicRgba8(const std::wstring& path, std::vector<uint8_t>& outRgba, uint32_t& outW, uint32_t& outH)
 {
     outRgba.clear();
@@ -197,6 +202,13 @@ bool TextureManagerD3D11::LoadWicRgba8(const std::wstring& path, std::vector<uin
     outH = (uint32_t)h;
     return true;
 }
+#else
+// Image files are decoded with WIC; other platforms fall back to white.
+bool TextureManagerD3D11::LoadWicRgba8(const std::wstring&, std::vector<uint8_t>&, uint32_t&, uint32_t&)
+{
+    return false;
+}
+#endif
 
 ID3D11ShaderResourceView* TextureManagerD3D11::GetOrLoad2D(const std::wstring& path, bool srgb)
 {

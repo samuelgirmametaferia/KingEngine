@@ -10,6 +10,15 @@
 
 namespace king::perf
 {
+#if !defined(_WIN32)
+template <class... Args>
+static void PrintfLine(bool toStdout, const char* fmt, Args... args)
+{
+    if (toStdout)
+        std::printf(fmt, args...);
+}
+#endif
+
 
 #if defined(_WIN32)
 static bool StdoutIsConsole(HANDLE& outHandle)

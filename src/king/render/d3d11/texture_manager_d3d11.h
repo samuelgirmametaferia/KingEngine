@@ -2,6 +2,7 @@
 
 #include <d3d11.h>
 #include <string>
+#include <vector>
 #include <unordered_map>
 
 namespace king::render::d3d11

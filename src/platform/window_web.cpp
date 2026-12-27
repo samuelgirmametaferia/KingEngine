@@ -1,0 +1,262 @@
+// king::Window on a browser canvas.
+
+#include "../king_window.h"
+#include "surface.h"
+
+#include <emscripten.h>
+#include <emscripten/html5.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+
+namespace king
+{
+namespace
+{
+
+constexpr const char* kCanvas = "#canvas";
+// Keeps high-density displays from asking for more pixels than the demo needs.
+constexpr double kMaxPixels = 1920.0 * 1080.0;
+
+struct State
+{
+    Window* window = nullptr;
+    EMSCRIPTEN_WEBGL_CONTEXT_HANDLE context = 0;
+    std::vector<Window::Event> pending;
+    bool captured = false;
+    double lookX = 0.0;
+    double lookY = 0.0;
+    int width = 0;
+    int height = 0;
+} gState;
+
+void Push(Window::Event e)
+{
+    gState.pending.push_back(e);
+}
+
+uint32_t VirtualKey(const char* code)
+{
+    if (std::strncmp(code, "Key", 3) == 0)
+        return static_cast<uint32_t>(code[3]);
+    if (std::strncmp(code, "Digit", 5) == 0)
+        return static_cast<uint32_t>(code[5]);
+    struct Named { const char* code; uint32_t key; };
+    static const Named kNamed[] = {
+        { "ShiftLeft", VK_SHIFT }, { "ShiftRight", VK_SHIFT }, { "AltLeft", VK_MENU }, { "AltRight", VK_MENU },
+        { "Escape", VK_ESCAPE }, { "Space", VK_SPACE }, { "ArrowLeft", VK_LEFT }, { "ArrowRight", VK_RIGHT },
+        { "ArrowUp", VK_UP }, { "ArrowDown", VK_DOWN }, { "Minus", VK_OEM_MINUS }, { "Equal", VK_OEM_PLUS },
+        { "Backslash", VK_OEM_5 }, { "BracketLeft", VK_OEM_4 }, { "BracketRight", VK_OEM_6 },
+        { "Semicolon", VK_OEM_1 }, { "Quote", VK_OEM_7 }, { "Comma", VK_OEM_COMMA }, { "Period", VK_OEM_PERIOD },
+    };
+    for (const Named& n : kNamed)
+        if (std::strcmp(code, n.code) == 0)
+            return n.key;
+    return 0;
+}
+
+EM_BOOL OnKey(int type, const EmscriptenKeyboardEvent* in, void*)
+{
+    // Leave browser shortcuts alone.
+    if (in->ctrlKey || in->metaKey)
+        return EM_FALSE;
+    Window::Event e{};
+    e.type = type == EMSCRIPTEN_EVENT_KEYDOWN ? Window::EventType::KeyDown : Window::EventType::KeyUp;
+    e.key = VirtualKey(in->code);
+    e.repeat = in->repeat;
+    if (!e.key)
+        return EM_FALSE;
+    Push(e);
+    return EM_TRUE;
+}
+
+EM_BOOL OnMouse(int type, const EmscriptenMouseEvent* in, void*)
+{
+    Window::Event e{};
+    e.button = in->button == 2 ? Window::MouseButton::Right
+               : in->button == 1 ? Window::MouseButton::Middle
+                                 : Window::MouseButton::Left;
+    if (type == EMSCRIPTEN_EVENT_MOUSEMOVE)
+    {
+        gState.lookX += in->movementX;
+        gState.lookY += in->movementY;
+        e.type = Window::EventType::MouseMove;
+        e.mouseX = static_cast<int32_t>(gState.captured ? gState.lookX : in->targetX);
+        e.mouseY = static_cast<int32_t>(gState.captured ? gState.lookY : in->targetY);
+    }
+    else
+    {
+        e.type = type == EMSCRIPTEN_EVENT_MOUSEDOWN ? Window::EventType::MouseButtonDown : Window::EventType::MouseButtonUp;
+        e.mouseX = static_cast<int32_t>(in->targetX);
+        e.mouseY = static_cast<int32_t>(in->targetY);
+    }
+    Push(e);
+    // Pointer lock is only granted from inside the click itself.
+    if (type == EMSCRIPTEN_EVENT_MOUSEDOWN && in->button == 0 && !gState.captured)
+        emscripten_request_pointerlock(kCanvas, false);
+    return EM_TRUE;
+}
+
+EM_BOOL OnPointerLock(int, const EmscriptenPointerlockChangeEvent* in, void*)
+{
+    gState.captured = in->isActive;
+    return EM_TRUE;
+}
+
+EM_BOOL OnFocus(int type, const EmscriptenFocusEvent*, void*)
+{
+    Window::Event e{};
+    e.type = type == EMSCRIPTEN_EVENT_BLUR ? Window::EventType::FocusLost : Window::EventType::FocusGained;
+    Push(e);
+    return EM_FALSE;
+}
+
+// Matches the canvas backing store to its on-screen size. True when it changed.
+bool FitCanvas()
+{
+    double cssWidth = 0, cssHeight = 0;
+    emscripten_get_element_css_size(kCanvas, &cssWidth, &cssHeight);
+    if (cssWidth < 1 || cssHeight < 1)
+        return false;
+    double scale = emscripten_get_device_pixel_ratio();
+    scale = std::min(scale, std::sqrt(kMaxPixels / (cssWidth * cssHeight)));
+    const int width = std::max(1, static_cast<int>(std::lround(cssWidth * scale)));
+    const int height = std::max(1, static_cast<int>(std::lround(cssHeight * scale)));
+    if (width == gState.width && height == gState.height)
+        return false;
+    gState.width = width;
+    gState.height = height;
+    emscripten_set_canvas_element_size(kCanvas, width, height);
+    return true;
+}
+
+} // namespace
+
+Window::~Window() = default;
+
+bool Window::Create(HINSTANCE, const Desc&)
+{
+    gState.window = this;
+    mHwnd = reinterpret_cast<HWND>(this);
+    FitCanvas();
+    UpdateClientSize();
+
+    emscripten_set_keydown_callback(EMSCRIPTEN_EVENT_TARGET_WINDOW, nullptr, false, OnKey);
+    emscripten_set_keyup_callback(EMSCRIPTEN_EVENT_TARGET_WINDOW, nullptr, false, OnKey);
+    emscripten_set_mousedown_callback(kCanvas, nullptr, false, OnMouse);
+    emscripten_set_mouseup_callback(EMSCRIPTEN_EVENT_TARGET_WINDOW, nullptr, false, OnMouse);
+    emscripten_set_mousemove_callback(EMSCRIPTEN_EVENT_TARGET_DOCUMENT, nullptr, false, OnMouse);
+    emscripten_set_pointerlockchange_callback(EMSCRIPTEN_EVENT_TARGET_DOCUMENT, nullptr, false, OnPointerLock);
+    emscripten_set_blur_callback(EMSCRIPTEN_EVENT_TARGET_WINDOW, nullptr, false, OnFocus);
+    emscripten_set_focus_callback(EMSCRIPTEN_EVENT_TARGET_WINDOW, nullptr, false, OnFocus);
+    return true;
+}
+
+void Window::Show(int) {}
+
+void Window::UpdateClientSize()
+{
+    mClientWidth = static_cast<uint32_t>(gState.width);
+    mClientHeight = static_cast<uint32_t>(gState.height);
+}
+
+void Window::PushEvent(const Event& e)
+{
+    mEventQueue.push_back(e);
+}
+
+void Window::SetMouseCaptured(bool captured)
+{
+    if (captured)
+        emscripten_request_pointerlock(kCanvas, false);
+    else if (gState.captured)
+        emscripten_exit_pointerlock();
+}
+
+bool Window::MouseCaptured() const
+{
+    return gState.captured;
+}
+
+bool Window::PumpMessages()
+{
+    if (FitCanvas())
+    {
+        UpdateClientSize();
+        Event e{};
+        e.type = EventType::Resize;
+        e.width = mClientWidth;
+        e.height = mClientHeight;
+        PushEvent(e);
+    }
+    for (const Event& e : gState.pending)
+        PushEvent(e);
+    gState.pending.clear();
+    return !mShouldQuit;
+}
+
+bool Window::PollEvent(Event& outEvent)
+{
+    if (mEventQueue.empty())
+        return false;
+    outEvent = mEventQueue.front();
+    mEventQueue.erase(mEventQueue.begin());
+    return true;
+}
+
+void Window::RequestQuit(int)
+{
+    mShouldQuit = true;
+}
+
+void Window::SetTitle(std::wstring_view) {}
+void Window::SetIcon(HICON, HICON) {}
+
+namespace platform
+{
+
+bool CreateGLContext(HWND)
+{
+    if (!gState.context)
+    {
+        EmscriptenWebGLContextAttributes attributes;
+        emscripten_webgl_init_context_attributes(&attributes);
+        attributes.majorVersion = 2;
+        attributes.alpha = false;
+        attributes.depth = false;
+        attributes.stencil = false;
+        attributes.antialias = false;
+        attributes.powerPreference = EM_WEBGL_POWER_PREFERENCE_HIGH_PERFORMANCE;
+        gState.context = emscripten_webgl_create_context(kCanvas, &attributes);
+        if (gState.context <= 0)
+        {
+            std::printf("WebGL2 is not available in this browser.\n");
+            gState.context = 0;
+            return false;
+        }
+    }
+    emscripten_webgl_make_context_current(gState.context);
+    // HDR targets are float textures, which WebGL2 cannot render to without this.
+    if (!emscripten_webgl_enable_extension(gState.context, "EXT_color_buffer_float"))
+    {
+        std::printf("EXT_color_buffer_float is not available on this GPU.\n");
+        return false;
+    }
+    emscripten_webgl_enable_extension(gState.context, "OES_texture_float_linear");
+    emscripten_webgl_enable_extension(gState.context, "EXT_texture_filter_anisotropic");
+    return true;
+}
+
+// The browser presents when the frame callback returns.
+void SwapGLBuffers(HWND, unsigned) {}
+
+void DrawableSize(HWND, int* width, int* height)
+{
+    *width = gState.width;
+    *height = gState.height;
+}
+
+} // namespace platform
+} // namespace king

@@ -776,6 +776,9 @@ bool RenderSystemD3D11::Initialize(RenderDeviceD3D11& device, const std::wstring
     {
         const king::ThreadConfig& tc = king::GetThreadConfig();
         mUsePrepareWorker = (tc.renderPrepareWorkerThreads > 0);
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+        mUsePrepareWorker = false; // the page is built without threads
+#endif
     }
 
     // Cache init-time feature switches to avoid per-frame env checks.
@@ -2452,7 +2455,7 @@ PointShadowPassDone:
     // Pass: Geometry
     king::perf::CpuScope cpuGeom(mPerf, "GeometryPass");
     GpuScopeGuard gpuGeom(mGpuPerf, ctx, "GeometryPass");
-    const float hdrClear[4] = { 0.06f, 0.06f, 0.08f, 1.0f };
+    const float hdrClear[4] = { settings.clearColor[0], settings.clearColor[1], settings.clearColor[2], 1.0f };
     ctx->ClearRenderTargetView(mainRtv, hdrClear);
 
     if (doSsao)

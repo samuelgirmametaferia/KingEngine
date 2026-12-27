@@ -1,0 +1,126 @@
+// Procedural first person scene: MIT Killian Court looking north to Building 10 and the Great Dome.
+// Coordinates: metres, left handed, +X east, +Y up, +Z north. The court lawn is at y = 0.
+//
+// The reflecting pool on the central axis is artistic licence: the real court has no pool.
+// Dimensions are proportioned by eye from public descriptions, not surveyed.
+#pragma once
+
+#include "../king/ecs/scene.h"
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace king::campus
+{
+
+enum class Quality : uint8_t
+{
+    Low,  // browser
+    High, // desktop
+};
+
+struct LampInfo
+{
+    Float3 position;
+    Float3 color;
+    float intensity;
+    float range;
+};
+
+struct ReflectionPlane
+{
+    Float3 point;
+    Float3 normal;
+    Float3 boundsMin;
+    Float3 boundsMax;
+    std::vector<Entity> surfaces; // exclude these from the mirrored pass
+};
+
+struct CameraKey
+{
+    float time; // seconds
+    Float3 position;
+    Float3 target;
+    float fovDegrees;
+};
+
+struct Stats
+{
+    uint64_t uniqueTriangles = 0;
+    uint64_t instancedTriangles = 0; // total if nothing is culled
+    uint32_t meshes = 0;
+    uint32_t instances = 0;
+    uint32_t batches = 0; // unique (mesh, material) pairs
+    double buildMilliseconds = 0;
+};
+
+// Image based lighting baked from the sky model (or from a Radiance .hdr file).
+struct Environment
+{
+    // Irradiance as 3 band spherical harmonics, already convolved with the cosine lobe
+    // and divided by pi: diffuse = albedo * EvaluateIrradiance(env, normal).
+    float sh[9][3] = {};
+    // Prefiltered reflection chain, latitude-longitude RGB float. Level i is for
+    // roughness i / (mips.size() - 1). Row 0 is +Y; column 0 is -Z, increasing toward +X.
+    struct Level
+    {
+        int width = 0;
+        int height = 0;
+        std::vector<float> rgb;
+    };
+    std::vector<Level> mips;
+};
+
+Float3 SunDirection(float hours); // toward the sun; negative y at night
+Environment BakeEnvironment(float hours, int width = 128);
+bool BakeEnvironmentFromHdr(const char* path, Environment& out, int width = 128);
+Float3 EvaluateIrradiance(const Environment& env, Float3 normal);
+
+struct Campus
+{
+    Quality quality = Quality::High;
+
+    Float3 spawn{ 0.0f, 1.7f, -60.0f }; // eye position
+    float spawnYawRadians = 0.0f;       // 0 looks toward +Z (the dome)
+    float spawnPitchRadians = 0.16f;    // positive looks up
+
+    ReflectionPlane pool;  // primary planar reflection
+    ReflectionPlane river; // secondary, only visible looking south
+    std::vector<LampInfo> lights; // lit after dusk; for volumetric light
+    std::vector<CameraKey> flythrough;
+    std::vector<Entity> emissive; // window glass, lamp globes, distant windows
+    std::vector<Entity> entities; // everything with a MeshRenderer
+    Entity sunEntity = kInvalidEntity;     // directional key light (sun or moon)
+    Entity skyInfoEntity = kInvalidEntity; // carries the sun direction to campus.hlsl
+    Stats stats;
+
+    // Optional: folder holding stone/paving/granite/grass/bark/bronze .jpg detail maps
+    // (see tools/fetch_assets.sh). Set before Build. Empty means fully procedural.
+    std::string textureDirectory;
+
+    void Build(Scene& scene, Quality q);
+    void SetTimeOfDay(Scene& scene, float hours);
+
+    // Walks an eye position. velocity.x/z are metres per second; a positive velocity.y
+    // jumps when grounded. Returns true while standing on something.
+    bool Move(Float3& position, Float3 velocity, float dt);
+
+    CameraKey SampleCamera(float seconds) const;
+    float FlythroughSeconds() const { return flythrough.empty() ? 0.0f : flythrough.back().time; }
+
+    // Collision data, filled by Build.
+    struct Box
+    {
+        float x0, z0, x1, z1, y0, y1;
+    };
+    struct Post
+    {
+        float x, z, radius, y0, y1;
+    };
+    std::vector<Box> boxes;
+    std::vector<Post> posts;
+    float verticalSpeed = 0.0f;
+};
+
+} // namespace king::campus

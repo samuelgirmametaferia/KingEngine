@@ -44,6 +44,9 @@ public:
         // the argument wins.
         float exposure = 1.0f;
 
+        // Linear HDR colour behind everything.
+        float clearColor[3] = { 0.06f, 0.06f, 0.08f };
+
         // Post (final output)
         // If > 0, tonemap pass multiplies HDR by AO (SSAO or white fallback).
         // Set to 0 to disable any AO darkening.

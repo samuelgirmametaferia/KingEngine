@@ -588,7 +588,7 @@ void ShadowsD3D11::Render(
     };
 
     // If configured for 0/1 threads, record sequentially (avoid per-frame thread creation).
-    if (requestedThreads <= 1)
+    if (requestedThreads <= 1 || ctxCount == 0)
     {
         for (uint32_t c = 0; c < cascades; ++c)
         {

@@ -24,9 +24,8 @@ project(King LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-add_executable(King WIN32
+set(KING_ENGINE_SOURCES
     src/main.cpp
-    src/king_window.cpp
     src/king/thread_config.cpp
     src/king/render/d3d11/render_device_d3d11.cpp
     src/king/render/d3d11/render_system_d3d11.cpp
@@ -44,7 +43,28 @@ add_executable(King WIN32
     src/king/render/d3d11/shadows.cpp
     src/king/perf/perf_analyzer.cpp
     src/king/perf/gpu_profiler_d3d11.cpp
+    src/scenes/scene_registry.cpp
+    src/scenes/spheres_scene.cpp
 )
+
+# The campus scene joins the build as soon as its sources exist.
+file(GLOB KING_CAMPUS_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/campus/*.cpp)
+file(GLOB KING_CAMPUS_SHADERS CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/assets/shaders/campus*.hlsl)
+
+# macOS and the web build the same engine sources over the layer in src/platform.
+if (NOT WIN32)
+    include(cmake/portable.cmake)
+    return()
+endif()
+
+add_executable(King WIN32
+    ${KING_ENGINE_SOURCES}
+    ${KING_CAMPUS_SOURCES}
+    src/king_window.cpp
+)
+if (KING_CAMPUS_SOURCES)
+    target_compile_definitions(King PRIVATE KING_HAS_CAMPUS)
+endif()
 
 # Simple arrow-key terminal UI for editing thread_config.cfg.
 add_executable(ThreadConfigCLI

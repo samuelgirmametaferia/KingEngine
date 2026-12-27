@@ -12,6 +12,9 @@ class GpuProfilerD3D11
 public:
     struct Settings
     {
+        // Lets "Settings s = {}" below compile with Clang.
+        Settings() {}
+
         bool enabled = true;
         // We read back a few frames behind to avoid stalls.
         // Using 3 reduces "partial-ready" results where early scopes are ready
