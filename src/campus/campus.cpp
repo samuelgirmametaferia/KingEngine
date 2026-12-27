@@ -133,14 +133,14 @@ public:
         return {};
     }
 
-    Entity Instance(Entity mesh, const Look& look, V3 pos = V3(0, 0, 0), float yaw = 0, float scale = 1, float height = 1, bool shadows = true)
+    Entity Instance(Entity mesh, const Look& look, V3 pos = V3(0, 0, 0), float yaw = 0, float scale = 1, float height = 0, bool shadows = true)
     {
         const Entity e = scene.reg.CreateEntity();
         Transform& t = scene.reg.transforms.Emplace(e);
         t.position = { pos.x, pos.y, pos.z };
         t.rotation = { 0, std::sin(yaw * 0.5f), 0, std::cos(yaw * 0.5f) };
-        t.scale = { scale, height, 1.0f };
-        if (height == 1) t.scale = { scale, scale, scale };
+        t.scale = { scale, scale, scale };
+        if (height > 0) t.scale = { scale, height, 1.0f };
         MeshRenderer& r = scene.reg.renderers.Emplace(e);
         r.mesh = mesh;
         r.material.albedo = { look.tint.x, look.tint.y, look.tint.z, (float)look.id };
@@ -160,8 +160,8 @@ public:
         return e;
     }
 
-    // height != 1 stretches: scale then applies to width only.
-    void Instances(const std::vector<Entity>& meshes, const Look& look, V3 pos, float yaw = 0, float scale = 1, float height = 1, bool shadows = true)
+    // A height above zero stretches: scale then applies to width only.
+    void Instances(const std::vector<Entity>& meshes, const Look& look, V3 pos, float yaw = 0, float scale = 1, float height = 0, bool shadows = true)
     {
         for (Entity m : meshes) Instance(m, look, pos, yaw, scale, height, shadows);
     }
@@ -315,8 +315,22 @@ std::vector<Entity> MakePilaster(Builder& b)
     m.Box({ -0.52f, 16.35f, -0.38f }, { 0.52f, 16.55f, 0.0f }, 63);
     m.Box({ -0.60f, 16.55f, -0.44f }, { 0.60f, 16.95f, 0.0f }, 63);
     for (int s = -1; s <= 1; s += 2) // small volute rolls
-        m.Tube({ { (float)s * 0.52f, 16.68f, -0.50f }, { (float)s * 0.52f, 16.68f, -0.40f } }, { 0.19f, 0.19f }, 10),
-        m.Box({ (float)s * 0.52f - 0.11f, 16.57f, -0.52f }, { (float)s * 0.52f + 0.11f, 16.79f, -0.49f });
+    {
+        const float x = (float)s * 0.52f;
+        m.Tube({ { x, 16.68f, -0.50f }, { x, 16.68f, -0.40f } }, { 0.19f, 0.19f }, 10);
+        for (float z : { -0.50f, -0.40f }) // closed ends
+        {
+            const V3 n(0, 0, z < -0.45f ? -1.0f : 1.0f);
+            const uint32_t centre = m.Vert({ x, 16.68f, z }, n);
+            for (int i = 0; i <= 10; ++i)
+            {
+                const float t = 6.2831853f * (float)i / 10.0f;
+                m.Vert({ x + 0.19f * std::cos(t), 16.68f + 0.19f * std::sin(t), z }, n);
+                if (i) m.Tri(centre, centre + i, centre + i + 1);
+            }
+        }
+        m.Box({ x - 0.11f, 16.57f, -0.52f }, { x + 0.11f, 16.79f, -0.49f });
+    }
     m.Box({ -0.72f, 16.95f, -0.50f }, { 0.72f, 17.2f, 0.0f }, 63);
     return b.UploadInstanced(m);
 }
@@ -376,7 +390,7 @@ std::vector<Entity> MakeColumn(Builder& b)
     {
         const float cx = (float)side * 0.98f, cy = 14.70f;
         // Side bolster, pinched in the middle.
-        m.Tube({ { cx, cy, -0.84f }, { cx, cy, -0.45f }, { cx, cy, -0.1f }, { cx, cy, 0.1f }, { cx, cy, 0.45f }, { cx, cy, 0.84f } },
+        m.Tube({ { cx, cy, -0.86f }, { cx, cy, -0.45f }, { cx, cy, -0.1f }, { cx, cy, 0.1f }, { cx, cy, 0.45f }, { cx, cy, 0.86f } },
                { 0.52f, 0.45f, 0.36f, 0.36f, 0.45f, 0.52f }, 20);
         for (int face = -1; face <= 1; face += 2)
         {
@@ -1253,7 +1267,7 @@ void Planting(Builder& b)
         {
             // Every corner of the patch must be on grass.
             if (!(lawnAt(x - 0.98f, z - 0.98f) && lawnAt(x + 0.98f, z - 0.98f) && lawnAt(x - 0.98f, z + 0.98f) && lawnAt(x + 0.98f, z + 0.98f))) continue;
-            b.Instances(patches[(int)(r.F() * 2.999f)], blade, { x, 0, z }, (float)(int)(r.F() * 3.999f) * kPi * 0.5f, 1.0f, 1.0f, false);
+            b.Instances(patches[(int)(r.F() * 2.999f)], blade, { x, 0, z }, (float)(int)(r.F() * 3.999f) * kPi * 0.5f, 1.0f, 0.0f, false);
         }
     // Clipped hedges with a leafy surface.
     const Look hedge{ M_HEDGE, { 0.50f, 0.50f, 0.50f }, 0.8f };
@@ -1296,7 +1310,7 @@ void Furniture(Builder& b)
     const auto pm = b.UploadInstanced(post), lm = b.UploadInstanced(lamp);
     auto addLamp = [&](float x, float z) {
         b.Instances(pm, kBronze, { x, 0, z });
-        b.Instances(lm, globe, { x, 0, z }, 0, 1, 1, false);
+        b.Instances(lm, globe, { x, 0, z }, 0, 1, 0, false);
         b.Post(x, z, 0.28f, 0, 4);
         b.campus.lights.push_back({ { x, LAMP_Y, z }, { 1.0f, 0.66f, 0.34f }, 7.0f, 14.0f });
     };
@@ -1432,7 +1446,7 @@ void SkyDome(Builder& b)
             m.Tri(q, q + cols + 2, q + cols + 1);
         }
     const Look sky{ M_SKY, { 0, 0, 0 }, 1.0f };
-    b.Instances(b.Upload(m), sky, { 0, 0, 0 }, 0, 1, 1, false);
+    b.Instances(b.Upload(m), sky, { 0, 0, 0 }, 0, 1, 0, false);
 }
 
 } // namespace

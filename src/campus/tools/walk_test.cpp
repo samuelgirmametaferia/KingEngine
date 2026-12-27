@@ -120,12 +120,12 @@ void Check(const Campus& c, V from, V to)
 // Looks around from a spot. Seeing the back of a surface first means there is a hole.
 void Look(V eye)
 {
-    for (int i = 0; i < 48; ++i)
+    for (int i = 0; i < 64; ++i)
     {
         const float a = 6.2831853f * (float)(i % 16) / 16.0f + 0.05f;
-        const float pitch = (float)(i / 16 - 1) * 0.35f;
+        const float pitch = i < 48 ? (float)(i / 16 - 1) * 0.35f : 0.95f;
         const V d{ std::sin(a) * std::cos(pitch), std::sin(pitch), std::cos(a) * std::cos(pitch) };
-        float best = 14.0f;
+        float best = i < 48 ? 14.0f : 45.0f;
         int hit = -1;
         for (float walked = 0; walked < best; walked += 0.5f)
         {
@@ -175,7 +175,7 @@ void Collect(const Scene& scene, const Campus& c)
             const float lx = std::min({ v[0].x, v[1].x, v[2].x }) - 0.6f, hx = std::max({ v[0].x, v[1].x, v[2].x }) + 0.6f;
             const float lz = std::min({ v[0].z, v[1].z, v[2].z }) - 0.6f, hz = std::max({ v[0].z, v[1].z, v[2].z }) + 0.6f;
             if (hx < -260 || lx > 260 || hz < -260 || lz > 260) continue;
-            if (std::min({ v[0].y, v[1].y, v[2].y }) > 25.0f) continue;
+            if (std::min({ v[0].y, v[1].y, v[2].y }) > 40.0f) continue;
             const int index = (int)gTris.size();
             gTris.push_back({ v[0], v[1], v[2], id });
             for (int cx = (int)std::floor(lx / kCell); cx <= (int)std::floor(hx / kCell); ++cx)
