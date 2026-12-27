@@ -284,31 +284,81 @@ void MakeCar(CarMeshes& car, int style, int detail)
 
 void MakeBoat(MeshData& hull, MeshData& sail, MeshData& rig)
 {
-    // A small dinghy, bow toward +Z.
-    const std::vector<P2> plan = { { 0.0f, 2.3f }, { 0.55f, 1.3f }, { 0.82f, 0.0f }, { 0.74f, -1.6f }, { 0.62f, -2.0f } };
+    // A small dinghy, bow toward +Z: a round bilged hull with a side deck and an open cockpit.
+    struct Frame { float z, beam, keel, sheer; };
+    const Frame frames[8] = { { -2.0f, 0.62f, 0.02f, 0.44f }, { -1.5f, 0.74f, -0.1f, 0.42f }, { -0.6f, 0.83f, -0.17f, 0.40f }, { 0.3f, 0.82f, -0.17f, 0.41f },
+                              { 1.0f, 0.68f, -0.13f, 0.44f }, { 1.6f, 0.46f, -0.08f, 0.48f }, { 2.05f, 0.21f, 0.0f, 0.52f }, { 2.35f, 0.01f, 0.2f, 0.56f } };
     for (float s : { -1.0f, 1.0f })
-        for (size_t i = 0; i + 1 < plan.size(); ++i)
-        {
-            const V3 a(s * plan[i].a, 0.45f, plan[i].b), b(s * plan[i + 1].a, 0.45f, plan[i + 1].b);
-            const V3 c(s * plan[i + 1].a * 0.45f, -0.1f, plan[i + 1].b * 0.92f), d(s * plan[i].a * 0.45f, -0.1f, plan[i].b * 0.92f);
-            hull.Quad(a, b, c, d, normalize(V3(s, -0.5f, 0.15f)));
-            TwoSided(hull, V3(0, 0.42f, plan[i].b), a, b, V3(0, 1, 0));
-            TwoSided(hull, V3(0, 0.42f, plan[i].b), b, V3(0, 0.42f, plan[i + 1].b), V3(0, 1, 0));
-        }
-    hull.Quad({ -0.62f, 0.45f, -2.0f }, { 0.62f, 0.45f, -2.0f }, { 0.28f, -0.1f, -1.85f }, { -0.28f, -0.1f, -1.85f }, { 0, 0, -1 });
-    rig.Tube({ { 0, 0.4f, 0.35f }, { 0, 6.2f, 0.35f } }, { 0.05f, 0.03f }, 6);
-    rig.Tube({ { 0, 1.05f, 0.35f }, { 0.3f, 1.0f, -1.9f } }, { 0.035f, 0.035f }, 5);
-    // Sails with a little belly.
-    const int n = 8;
-    for (int i = 0; i < n; ++i)
     {
-        const float t0 = (float)i / n, t1 = (float)(i + 1) / n;
-        auto luff = [&](float t) { return V3(0, lerp(1.1f, 6.1f, t), 0.35f); };
-        auto leech = [&](float t) { return V3(0.3f * (1.0f - t) + 0.45f * std::sin(t * 3.14159f), lerp(1.05f, 6.1f, t), lerp(-1.85f, 0.35f, t)); };
-        TwoSided(sail, luff(t0), leech(t0), leech(t1), V3(1, 0.1f, 0));
-        TwoSided(sail, luff(t0), leech(t1), luff(t1), V3(1, 0.1f, 0));
+        std::vector<std::vector<V3>> side, deck, well;
+        for (const Frame& f : frames)
+        {
+            const float w = f.beam, inner = max(w - 0.2f, 0.0f);
+            side.push_back({ { 0, f.keel, f.z }, { s * w * 0.55f, f.keel + 0.06f, f.z }, { s * w * 0.9f, f.keel + 0.24f, f.z },
+                             { s * w, f.sheer - 0.07f, f.z }, { s * w, f.sheer, f.z } });
+            deck.push_back({ { s * w, f.sheer, f.z }, { s * inner, f.sheer + 0.02f, f.z } });
+            const bool open = f.z > -1.8f && f.z < 0.9f;
+            well.push_back({ { s * inner, f.sheer + 0.02f, f.z }, { s * inner * 0.9f, open ? 0.14f : f.sheer + 0.03f, f.z },
+                             { 0, open ? 0.14f : f.sheer + 0.06f, f.z } });
+        }
+        Loft(hull, side, { 0, 0.35f, 0 });
+        Loft(hull, deck, { 0, -1.0f, 0 });
+        Loft(rig, well, { 0, -1.0f, 0 });
+        TwoSided(hull, V3(0, frames[0].keel, -2.0f), V3(s * 0.62f, 0.37f, -2.0f), V3(s * 0.62f, 0.44f, -2.0f), V3(0, 0, -1));
+        TwoSided(hull, V3(0, frames[0].keel, -2.0f), V3(s * 0.62f, 0.44f, -2.0f), V3(0, 0.44f, -2.0f), V3(0, 0, -1));
     }
-    TwoSided(sail, V3(0, 0.75f, 2.15f), V3(0.25f, 0.95f, 0.45f), V3(0, 4.7f, 0.42f), V3(1, 0.2f, 0.1f));
+    rig.Box({ -0.025f, -0.25f, -2.3f }, { 0.025f, 0.55f, -2.03f }, 63); // rudder
+    rig.Tube({ { 0, 0.55f, -2.12f }, { 0, 0.62f, -1.2f } }, { 0.025f, 0.025f }, 4);
+    rig.Tube({ { 0, 0.14f, 0.35f }, { 0, 6.3f, 0.35f } }, { 0.065f, 0.04f }, 8);
+    rig.Tube({ { 0, 1.05f, 0.35f }, { 0.3f, 1.0f, -1.95f } }, { 0.05f, 0.045f }, 6);
+    rig.Tube({ { 0, 6.25f, 0.35f }, { 0, 0.55f, 2.3f } }, { 0.008f, 0.008f }, 3); // forestay
+
+    // Mainsail: full of wind, deepest a third of the way back, with battens across the leech.
+    auto cloth = [](float u, float t) { // u: luff to leech, t: foot to head
+        const V3 luff(0, lerp(1.12f, 6.2f, t), 0.34f);
+        const V3 leech(0.3f * (1.0f - t), lerp(1.07f, 6.2f, t), lerp(-1.92f, 0.34f, t) - 0.32f * std::sin(t * 3.14159f));
+        V3 p = luff + (leech - luff) * u;
+        p.x += 0.42f * std::sin(std::pow(u, 0.75f) * 3.14159f) * (1.0f - t * 0.7f);
+        return p;
+    };
+    const int rows = 10, cols = 6;
+    std::vector<std::vector<V3>> main;
+    for (int i = 0; i <= rows; ++i)
+    {
+        std::vector<V3> row;
+        for (int j = 0; j <= cols; ++j) row.push_back(cloth((float)j / cols, (float)i / rows));
+        main.push_back(row);
+    }
+    auto both = [&](const std::vector<std::vector<V3>>& g) {
+        const size_t from = sail.idx.size();
+        Loft(sail, g, { -3.0f, 3.0f, 0.0f });
+        const size_t to = sail.idx.size();
+        for (size_t k = from; k + 2 < to; k += 3) sail.idx.insert(sail.idx.end(), { sail.idx[k], sail.idx[k + 2], sail.idx[k + 1] });
+    };
+    both(main);
+    for (float t : { 0.22f, 0.44f, 0.66f, 0.84f })
+        for (float s : { -0.012f, 0.012f })
+        {
+            std::vector<V3> batten;
+            for (int j = 2; j <= cols; ++j) batten.push_back(cloth((float)j / cols, t) + V3(s, 0, 0));
+            rig.Tube(batten, std::vector<float>(batten.size(), 0.012f), 3);
+        }
+    // Jib.
+    std::vector<std::vector<V3>> jib;
+    for (int i = 0; i <= 6; ++i)
+    {
+        const float t = (float)i / 6;
+        const V3 luff = V3(0, 0.72f, 2.18f) + V3(0, 4.1f, -1.74f) * t;
+        const V3 leech = V3(0.32f, 0.9f, 0.5f) + V3(-0.32f, 3.92f, -0.06f) * t;
+        std::vector<V3> row;
+        for (int j = 0; j <= 4; ++j)
+        {
+            const float u = (float)j / 4;
+            row.push_back(luff + (leech - luff) * u + V3(0.24f * std::sin(u * 3.14159f) * (1.0f - t), 0, 0));
+        }
+        jib.push_back(row);
+    }
+    both(jib);
 }
 
 void MakeSwarm(MeshData& moths, uint32_t seed)

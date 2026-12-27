@@ -263,15 +263,39 @@ static float3 Bump(float3 p, float3 n, float freq, float amp, float fw)
     return normalize(n - g * (amp * keep));
 }
 
+// One train of river waves: adds its slope along (dx, dz), and drops out before it
+// gets too fine for the pixel to hold.
+static float3 Wave(float3 p, float dx, float dz, float len, float steep, float warp, float fw)
+{
+    float k = 6.2832f / len;
+    float keep = saturate(len / max(fw * 3.0f, 0.001f) - 0.5f);
+    float phase = (p.x * dx + p.z * dz) * k - WaterTime() * sqrt(9.8f * k) + warp;
+    float slope = steep * keep * cos(phase);
+    return float3(dx * slope, 0.0f, dz * slope);
+}
+
+// Wind chop on the Charles: crossing wave trains from the south west, bent by noise so
+// their crests are short, with slicks of calmer water between the gusts.
+static float3 RiverNormal(float3 p, float fw)
+{
+    float a = Noise3(float3(p.x * 0.13f, 0.0f, p.z * 0.13f)) * 9.0f + Noise3(float3(p.x * 0.61f, 2.0f, p.z * 0.61f)) * 3.0f;
+    float b = Noise3(float3(p.x * 0.37f + 9.0f, 0.0f, p.z * 0.37f)) * 8.0f + Noise3(float3(p.x * 1.10f, 6.0f, p.z * 1.10f)) * 2.5f;
+    float gust = 0.35f + 0.85f * smoothstep(0.35f, 0.65f, Noise3(float3(p.x * 0.012f + WaterTime() * 0.03f, 4.0f, p.z * 0.035f)));
+    float3 g = Wave(p, 0.55f, 0.835f, 7.3f, 0.045f, a, fw) + Wave(p, 0.91f, 0.41f, 4.1f, 0.055f, b, fw)
+             + Wave(p, 0.17f, 0.985f, 2.3f, 0.065f, a * 1.7f, fw) + Wave(p, 0.80f, -0.60f, 1.37f, 0.055f, b * 1.6f, fw)
+             + Wave(p, -0.30f, 0.954f, 0.83f, 0.050f, a * 2.6f, fw) + Wave(p, 0.99f, 0.14f, 0.47f, 0.040f, b * 2.9f, fw);
+    return normalize(float3(-g.x * gust, 1.0f, -g.z * gust));
+}
+
 static float3 WaterNormal(float3 p, float3 n, float fw)
 {
-    float river = p.y < -0.5f ? 1.0f : 0.0f;
+    if (p.y < -0.5f) return RiverNormal(p, fw);
     float3 q = p + float3(WaterTime() * 0.11f, 0.0f, WaterTime() * 0.07f);
     // A breath of wind ruffles the pool in patches and leaves the rest nearly still.
     float breeze = 0.45f + 1.4f * smoothstep(0.48f, 0.72f, Noise3(float3(p.x * 0.22f + WaterTime() * 0.05f, 0.0f, p.z * 0.11f + WaterTime() * 0.09f)));
-    float3 r = Bump(q, n, river > 0.5f ? 0.5f : 1.3f, river > 0.5f ? 0.30f : 0.022f * breeze, fw * 0.25f);
+    float3 r = Bump(q, n, 1.3f, 0.022f * breeze, fw * 0.25f);
     q = p - float3(WaterTime() * 0.05f, 0.0f, WaterTime() * 0.13f);
-    return Bump(q, r, river > 0.5f ? 1.9f : 4.2f, river > 0.5f ? 0.10f : 0.007f * breeze, fw * 0.25f);
+    return Bump(q, r, 4.2f, 0.007f * breeze, fw * 0.25f);
 }
 
 #ifdef CAMPUS_CPU
@@ -500,6 +524,12 @@ static Surf MakeSurface(int id, float3 p, float3 n, float3 tint, float rough, fl
         s.normal = WaterNormal(p, n, fw);
         s.albedo = float3(0.010f, 0.020f, 0.022f);
         s.rough = 0.03f;
+        if (p.y < -0.5f)
+        {
+            // Silty river water. Waves too small to see spread the sun into a glitter path.
+            s.albedo = float3(0.014f, 0.017f, 0.012f);
+            s.rough = clamp(0.11f + fw * 0.09f, 0.11f, 0.32f);
+        }
     }
     else if (id == M_BRONZE)
     {
@@ -738,6 +768,8 @@ static float3 ShadeSurface(int id, float3 p, float3 n, float3 tint, float rough,
             Fe = float3(0.27f, 0.29f, 0.32f) + float3(0.70f, 0.70f, 0.70f) * fv;
         }
         if (id == M_WATER) Fe = float3(0.10f, 0.11f, 0.12f) + float3(0.85f, 0.85f, 0.85f) * pow(1.0f - ndv, 3.0f);
+        // Looking down into the river shows its dark body; the far water mirrors.
+        if (id == M_WATER && p.y < -0.5f) Fe = float3(0.035f, 0.035f, 0.035f) + float3(0.93f, 0.93f, 0.93f) * pow(1.0f - ndv, 4.0f);
         float strength = id == M_GLASS || id == M_WATER ? 1.0f : gloss;
         color = color * (float3(1.0f, 1.0f, 1.0f) - Fe * strength) + env * Fe * (strength * (id == M_WATER ? 1.0f : ao));
     }
@@ -1574,7 +1606,7 @@ float4 PSMain(VSOut i) : SV_TARGET
         // Reading a blurred level under them keeps bright windows from crawling.
         float river = i.wpos.y < -0.5f ? 1.0f : 0.0f;
         float grazing = saturate(1.0f - abs(gCameraPos.y - i.wpos.y) / dist * 4.0f);
-        float lod = 0.45f + river * 1.45f + grazing * 0.3f + saturate(dist / 250.0f);
+        float lod = 0.45f + river * 0.9f + grazing * 0.3f + saturate(dist / 250.0f);
         float2 smear = float2(0.0f, gScreen.w * (0.9f + river * 3.6f + grazing * 0.8f));
         for (int k = -2; k <= 2; ++k)
         {

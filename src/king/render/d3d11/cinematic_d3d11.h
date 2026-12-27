@@ -63,7 +63,7 @@ public:
     void Shutdown();
 
     // Which mirror the camera can see, or -1. Call before building the mirrored draw list.
-    static int VisibleMirror(const CinematicSettings& settings, const Mat4x4& viewProj);
+    static int VisibleMirror(const CinematicSettings& settings, const View& view);
     static View Mirrored(const View& view, float height);
 
     void Render(RenderDeviceD3D11& device, const CinematicSettings& settings, const Frame& frame);
