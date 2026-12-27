@@ -105,7 +105,7 @@ public:
             mSettings.mirrors[i] = { planes[i]->point.y, planes[i]->boundsMin, planes[i]->boundsMax };
         mSettings.mirrorCount = 2;
         mSettings.mirrorSkipIds = (1u << 11) | (1u << 5); // water and grass blades
-
+        
         // KING_CAMPUS_HOUR=21.5 makes captures reproducible.
         if (const char* hour = std::getenv("KING_CAMPUS_HOUR"))
             mHours = static_cast<float>(std::atof(hour));

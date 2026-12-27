@@ -1,6 +1,5 @@
 // Screen-space passes of the cinematic pipeline (see cinematic_d3d11.cpp): ambient
-// occlusion, volumetric light, temporal antialiasing, bloom, exposure, tone mapping
-// and the overlay.
+// occlusion, volumetric light, temporal antialiasing, bloom, exposure and tone mapping.
 
 #define MAX_LIGHTS 16
 
@@ -415,35 +414,4 @@ float4 PSFinal(FSOut i) : SV_TARGET
     float3 display = pow(c, float3(1.0f, 1.0f, 1.0f) / 2.2f);
     display += (Jitter(i.pos.xy) - 0.5f) / 255.0f;
     return float4(pow(saturate(display), float3(2.2f, 2.2f, 2.2f)), 1.0f);
-}
-
-// ---- overlay -----------------------------------------------------------------
-struct UiIn
-{
-    float2 pos : POSITION;
-    float2 uv : TEXCOORD0;
-    float4 color : COLOR0;
-};
-
-struct UiOut
-{
-    float4 pos : SV_POSITION;
-    float2 uv : TEXCOORD0;
-    float4 color : COLOR0;
-};
-
-UiOut VSUi(UiIn v)
-{
-    UiOut o;
-    o.pos = float4(v.pos.x * gPass.x * 2.0f - 1.0f, 1.0f - v.pos.y * gPass.y * 2.0f, 0.0f, 1.0f);
-    o.uv = v.uv;
-    o.color = v.color;
-    return o;
-}
-
-float4 PSUi(UiOut i) : SV_TARGET
-{
-    float coverage = i.uv.x < 0.0f ? 1.0f : gInput.SampleLevel(gPointSampler, i.uv, 0.0f).r;
-    // The back buffer blends in linear space; colours are authored for the display.
-    return float4(pow(i.color.rgb, float3(2.2f, 2.2f, 2.2f)), i.color.a * coverage);
 }

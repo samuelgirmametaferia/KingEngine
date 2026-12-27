@@ -14,7 +14,7 @@ else()
     set(KING_GLSL_TARGET gl410)
 endif()
 
-set(KING_SHADERS ${CMAKE_CURRENT_SOURCE_DIR}/assets/shaders/pbr_test.hlsl ${KING_CAMPUS_SHADERS})
+set(KING_SHADERS ${CMAKE_CURRENT_SOURCE_DIR}/assets/shaders/pbr_test.hlsl ${CMAKE_CURRENT_SOURCE_DIR}/assets/shaders/overlay.hlsl ${KING_CAMPUS_SHADERS})
 set(KING_SHADER_TABLE ${CMAKE_CURRENT_BINARY_DIR}/shader_table.cpp)
 
 add_custom_command(
