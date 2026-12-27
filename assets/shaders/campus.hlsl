@@ -30,6 +30,8 @@
 #define M_LETTER 20
 #define M_BRICK 21
 #define M_COUNT 22
+#define M_PAINT 22     // cars, boats and other plain coloured things
+#define M_TAIL_LAMP 23
 #define M_TEXTURED 32 // added to the id when a detail texture is bound
 
 // ---- layout shared by geometry and shading -----------------------------------
@@ -492,6 +494,10 @@ static Surf MakeSurface(int id, float3 p, float3 n, float3 tint, float rough, fl
     {
         s.albedo = float3(0.050f, 0.040f, 0.028f);
         s.rough = 0.6f;
+    }
+    else if (id == M_TAIL_LAMP)
+    {
+        s.emissive = s.albedo * (6.0f * LampsOn(sunDir));
     }
     return s;
 }
