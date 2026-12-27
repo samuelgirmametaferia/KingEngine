@@ -99,7 +99,7 @@ void GrassD3D11::Draw(ID3D11DeviceContext* ctx, ID3D11Device* device, const Gras
 
     // Blades in a tile at full density, and how far blades reach before only the
     // ground texture is left.
-    const uint32_t full = quality == RenderQuality::High ? 12000u : quality == RenderQuality::Medium ? 8000u : 3000u;
+    const uint32_t full = quality == RenderQuality::High ? 10000u : quality == RenderQuality::Medium ? 8000u : 3000u;
     const float reach = quality == RenderQuality::High ? 50.0f : quality == RenderQuality::Medium ? 40.0f : 30.0f;
 
     const Frustum frustum = Frustum::FromViewProjection(viewProj);
@@ -133,7 +133,17 @@ void GrassD3D11::Draw(ID3D11DeviceContext* ctx, ID3D11Device* device, const Gras
     ctx->VSSetSamplers(0, 1, &mPoint);
     ctx->RSSetState(mTwoSided);
 
-    for (int level = 0; level < kLevels; ++level) // near tiles first, so they hide the rest
+    // Near tiles first, so they hide the rest before it is shaded.
+    auto nearer = [&](const std::pair<float, float>& a, const std::pair<float, float>& b) {
+        auto from = [&](const std::pair<float, float>& t) {
+            return std::hypot(t.first + 0.5f * kTile - eye.x, t.second + 0.5f * kTile - eye.z);
+        };
+        return from(a) < from(b);
+    };
+    for (auto& tiles : levels)
+        std::sort(tiles.begin(), tiles.end(), nearer);
+
+    for (int level = 0; level < kLevels; ++level)
         for (size_t start = 0; start < levels[level].size(); start += kTilesPerDraw)
         {
             const size_t count = std::min(levels[level].size() - start, (size_t)kTilesPerDraw);
