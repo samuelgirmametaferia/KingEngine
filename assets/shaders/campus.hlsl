@@ -312,9 +312,10 @@ static Surf MakeSurface(int id, float3 p, float3 n, float3 tint, float rough, fl
         float shade = 1.0f + (tone - 0.5f) * 0.20f * blockKeep + (mott - 0.5f) * 0.22f + (mid - 0.5f) * 0.14f + (grain - 0.5f) * 0.20f;
         float warm = (Hash13(float3(col + 31.0f, row, 5.0f)) - 0.5f) * blockKeep;
         s.albedo = s.albedo * shade * float3(1.0f + warm * 0.06f, 1.0f, 1.0f - warm * 0.08f);
-        float streak = NoiseAA(float3(uu * 2.3f, v * 0.16f, ax * 9.0f), 1.0f, fw);
-        float stain = smoothstep(0.52f, 0.85f, streak) * NoiseAA(p, 0.09f, fw) * (1.0f - ay);
-        s.albedo = lerp(s.albedo, s.albedo * float3(0.60f, 0.59f, 0.57f), stain);
+        // Streaks gather in places rather than running evenly along every wall.
+        float streak = NoiseAA(float3(uu * 1.1f + NoiseAA(p, 0.5f, fw) * 2.5f, v * 0.11f, ax * 9.0f), 1.0f, fw);
+        float stain = smoothstep(0.66f, 0.95f, streak) * smoothstep(0.55f, 0.85f, NoiseAA(p, 0.07f, fw)) * (1.0f - ay);
+        s.albedo = lerp(s.albedo, s.albedo * float3(0.74f, 0.73f, 0.70f), stain);
         float soil = saturate(1.0f - (p.y - 0.1f) * 0.8f) * (0.4f + 0.6f * mid);
         s.albedo = s.albedo * (1.0f - soil * 0.35f);
         joint *= 1.0f - PbrAmount();
@@ -365,7 +366,8 @@ static Surf MakeSurface(int id, float3 p, float3 n, float3 tint, float rough, fl
         float3 g = lerp(float3(0.040f, 0.072f, 0.022f), float3(0.088f, 0.122f, 0.036f), patch);
         g = lerp(g, float3(0.150f, 0.135f, 0.062f), smoothstep(0.52f, 0.86f, mid) * 0.32f); // dry patches
         g = lerp(g, float3(0.030f, 0.062f, 0.026f), smoothstep(0.55f, 0.80f, NoiseAA(p, 0.37f, fw)) * 0.6f); // clover
-        g = g * (1.0f + stripe * 0.16f + (tuft - 0.5f) * 0.45f);
+        g = lerp(g, g * float3(1.30f, 1.12f, 0.70f), smoothstep(0.45f, 0.80f, NoiseAA(p, 0.23f, fw)) * 0.7f); // thinner, sun-tired turf
+        g = g * (1.0f + stripe * 0.24f + (tuft - 0.5f) * 0.45f);
         g = g * 1.4f; // keeps shaded turf readable against the pale stone
         if (id == M_BLADE)
         {
@@ -811,12 +813,15 @@ static float3 SkyColor(float3 d, float3 sunDir)
         float clear = saturate((0.050f - dot(sky, float3(0.2f, 0.7f, 0.1f))) * 30.0f);
         sky += float3(0.86f, 0.91f, 1.0f) * (star * star * star * 2.6f * gSun.w * clear * smoothstep(0.03f, 0.35f, d.y));
         float mm = dot(d, MoonDir());
-        if (mm > 0.99990f)
+        if (mm > 0.99995f)
         {
-            float crater = 0.65f + 0.5f * Fbm4(d * 320.0f);
-            sky += float3(1.5f, 1.55f, 1.65f) * (smoothstep(0.99990f, 0.99993f, mm) * crater * gSun.w);
+            // A small crisp disc with faint seas and a slightly darker limb.
+            float3 face = (d - MoonDir() * mm) * 125.0f;
+            float r2 = saturate(dot(face, face));
+            float seas = 1.0f - 0.34f * smoothstep(0.42f, 0.70f, Fbm4(face * 2.1f + float3(3.0f, 1.0f, 7.0f)));
+            sky += float3(1.35f, 1.36f, 1.34f) * (smoothstep(0.999968f, 0.999976f, mm) * seas * (1.0f - 0.25f * r2 * r2) * gSun.w);
         }
-        sky += float3(0.10f, 0.12f, 0.18f) * (pow(saturate(mm), 600.0f) * gSun.w);
+        sky += float3(0.07f, 0.08f, 0.11f) * (pow(saturate(mm), 2500.0f) * gSun.w);
     }
     return sky;
 }
@@ -996,7 +1001,7 @@ VSOut VSGrass(uint vid : SV_VertexID, uint iid : SV_InstanceID)
     float nominal = cell.g * 0.4f;
     float longness = saturate((nominal - 0.06f) / 0.09f);
     float clump = Noise3(base * 2.3f);
-    float height = nominal * 1.35f * (0.75f + 0.35f * h0 + 0.3f * t0) * (0.75f + 0.5f * clump) * fade;
+    float height = nominal * 1.05f * (0.75f + 0.35f * h0 + 0.3f * t0) * (0.75f + 0.5f * clump) * fade;
     // Fewer blades further out, each wider, so the lawn keeps its cover.
     float width = 0.0058f * min(1.0f / sqrt(keep), 5.0f) * (0.75f + 0.5f * h1);
 
@@ -1241,8 +1246,8 @@ float4 PSMain(VSOut i) : SV_TARGET
         // Reading a blurred level under them keeps bright windows from crawling.
         float river = i.wpos.y < -0.5f ? 1.0f : 0.0f;
         float grazing = saturate(1.0f - abs(gCameraPos.y - i.wpos.y) / dist * 4.0f);
-        float lod = 0.7f + river * 1.2f + grazing * 0.8f + saturate(dist / 120.0f);
-        float2 smear = float2(0.0f, gScreen.w * (1.5f + river * 3.0f + grazing * 2.0f));
+        float lod = 0.45f + river * 1.45f + grazing * 0.3f + saturate(dist / 250.0f);
+        float2 smear = float2(0.0f, gScreen.w * (0.9f + river * 3.6f + grazing * 0.8f));
         for (int k = -2; k <= 2; ++k)
         {
             float3 tap = gReflectionMap.SampleLevel(gClampSampler, uv + smear * (float)k, lod).rgb;

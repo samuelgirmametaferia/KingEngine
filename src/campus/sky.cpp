@@ -101,13 +101,16 @@ void SkyBaker::Bake(float hours, SkyProbe& out) const
             float3 c(0, 0, 0);
             if (w.day > 0.0f)
             {
-                float3 clear = haveDay ? photo : shading::SkyBase(d, sun);
+                float3 clear = shading::SkyBase(d, sun);
                 if (haveDay)
                 {
-                    // Lift the deep zenith of the photograph towards the softer blue
-                    // the eye sees from the ground.
-                    const float3 blueLift(0.34f, 0.52f, 0.80f);
-                    clear = lerp(clear * 1.05f, blueLift, (1.0f - cloud) * (0.22f + 0.18f * up));
+                    // The blue as the eye sees it, deepening upwards from a milky
+                    // horizon; the photograph supplies the clouds, lit white.
+                    clear = lerp(float3(0.27f, 0.50f, 0.94f), float3(0.60f, 0.76f, 0.98f), std::exp(-up * 3.2f));
+                    clear = lerp(clear, float3(0.86f, 0.90f, 0.95f), std::exp(-up * 14.0f));
+                    clear = clear + float3(0.35f, 0.30f, 0.22f) * pow(mu, 12.0f);
+                    const float3 lit = float3(0.80f, 0.83f, 0.88f) + float3(0.55f, 0.53f, 0.50f) * smoothstep(0.35f, 1.0f, cloudLight);
+                    clear = lerp(clear, lit, cloud * 0.9f);
                 }
                 c = c + clear * w.day;
             }
