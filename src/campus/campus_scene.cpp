@@ -100,6 +100,7 @@ public:
                 mSettings.*effect.flag = false;
 
         const std::string assets = AssetDirectory();
+        mCampus.modelDirectory = assets + "/models";
         mCampus.Build(scene, mSettings.quality == RenderQuality::Low ? campus::Quality::Low : campus::Quality::High);
         mBaker.day.Load((assets + "/day.hdr").c_str());
         mBaker.dusk.Load((assets + "/dusk.hdr").c_str());

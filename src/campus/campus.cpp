@@ -2,6 +2,7 @@
 #include "geom.h"
 #include "landmarks.h"
 #include "life.h"
+#include "model.h"
 #include "props.h"
 #include "survey_data.h"
 
@@ -411,8 +412,13 @@ std::vector<Entity> MakeColumn(Builder& b)
                 pts.push_back({ cx + r * std::cos(ang), cy + r * std::sin(ang), z + (float)face * 0.04f });
                 rad.push_back(0.022f + 0.028f * u);
             }
+            // Draw both ends to a point so the fillet cannot be seen into.
+            pts.insert(pts.begin(), pts.front() + (pts.front() - pts[1]) * 0.3f);
+            rad.insert(rad.begin(), 0.001f);
+            pts.push_back(pts.back() + (pts.back() - pts[pts.size() - 2]) * 0.3f);
+            rad.push_back(0.001f);
             m.Tube(pts, rad, 7);
-            m.Lathe({ cx, cy - 0.07f, z + (float)face * 0.05f }, { { 0.07f, 0.0f }, { 0.09f, 0.07f }, { 0.07f, 0.14f }, { 0.0f, 0.14f } }, 10);
+            m.Lathe({ cx, cy - 0.07f, z + (float)face * 0.05f }, { { 0.0f, 0.0f }, { 0.07f, 0.0f }, { 0.09f, 0.07f }, { 0.07f, 0.14f }, { 0.0f, 0.14f } }, 10);
         }
     }
     return b.UploadInstanced(m);
@@ -1301,6 +1307,46 @@ int StartLevel(float x, float z, float near, float far)
     return d < near * 0.35f ? 0 : d < far * 0.8f ? 1 : 2;
 }
 
+// A converted model ready to place: one mesh per level for each of its parts.
+struct Placed
+{
+    struct Part { Look look; std::array<Entity, kLodLevels> mesh; };
+    std::vector<Part> parts;
+    explicit operator bool() const { return !parts.empty(); }
+};
+
+Placed LoadPlaced(Builder& b, const char* name)
+{
+    Placed out;
+    Model model;
+    if (!LoadModel(b.campus.modelDirectory + "/" + name + ".kmesh", model) || model.levels.size() < kLodLevels) return out;
+    for (size_t k = 0; k < model.levels[0].size(); ++k)
+    {
+        const ModelPart& part = model.levels[0][k];
+        const V3 c = part.colour;
+        Look look{ M_PAINT, c, 0.6f };
+        if (part.slot == kModelWood) look = { M_WOOD, { 0.20f, 0.10f, 0.05f }, 0.5f };
+        if (part.slot == kModelIron) look = { M_METAL, { 0.03f, 0.032f, 0.034f }, 0.4f };
+        // The leaf and bark shading multiplies a green or brown of its own by twice the tint.
+        if (part.slot == kModelLeaf) look = { M_LEAF, { c.x * 3.6f, c.y * 3.3f, c.z * 5.0f }, 0.6f };
+        if (part.slot == kModelBark) look = { M_BARK, { c.x * 0.8f, c.y * 0.8f, c.z * 0.8f }, 0.95f };
+        Placed::Part placed{ look, {} };
+        for (int level = 0; level < kLodLevels; ++level)
+        {
+            const auto& list = model.levels[(size_t)level];
+            placed.mesh[(size_t)level] = b.UploadInstanced(list[std::min(k, list.size() - 1)].mesh).front();
+        }
+        out.parts.push_back(placed);
+    }
+    return out;
+}
+
+void Place(Builder& b, const Placed& model, V3 pos, float yaw, float scale, float near, float far)
+{
+    const int level = StartLevel(pos.x, pos.z, near, far);
+    for (const Placed::Part& part : model.parts) Detailed(b, part.mesh, part.look, pos, yaw, scale, level, near, far);
+}
+
 void Planting(Builder& b)
 {
     const Look bark{ M_BARK, { 0.12f, 0.09f, 0.07f }, 0.95f };
@@ -1375,9 +1421,28 @@ void Planting(Builder& b)
         }
         b.Solid(x - 0.6f, z0, x + 0.6f, z1, 0, 1.4f);
     };
-    // Hedges at the foot of the court facades. Artistic licence.
-    for (int i = 0; i < 6; ++i) hedgeRun(-52.6f, -18.0f + 13.5f * (float)i, -7.0f + 13.5f * (float)i);
-    for (int i = 0; i < 6; ++i) hedgeRun(53.2f, -18.0f + 13.5f * (float)i, -7.0f + 13.5f * (float)i);
+    // Planting beds at the foot of the court facades. Artistic licence.
+    const Placed shrubs[4] = { LoadPlaced(b, "shrub0"), LoadPlaced(b, "shrub1"), LoadPlaced(b, "shrub2"), LoadPlaced(b, "shrub3") };
+    for (float wall : { -52.6f, 53.2f })
+        for (int i = 0; i < 6; ++i)
+        {
+            const float z0 = -18.0f + 13.5f * (float)i, z1 = z0 + 11.0f;
+            if (!shrubs[0])
+            {
+                hedgeRun(wall, z0, z1);
+                continue;
+            }
+            // Dark mulch under the planting, edged in granite.
+            b.Static(Look{ M_ROOF, { 0.045f, 0.028f, 0.018f }, 0.95f }, wall, z0).Box({ wall - 0.85f, 0, z0 }, { wall + 0.85f, 0.09f, z1 }, 63 & ~8);
+            for (float edge : { wall - 0.93f, wall + 0.85f })
+                b.Static(Look{ M_GRANITE, { 0.34f, 0.33f, 0.31f }, 0.7f }, wall, z0).Box({ edge, 0, z0 }, { edge + 0.08f, 0.13f, z1 }, 63 & ~8);
+            for (float z = z0 + 0.6f; z < z1 - 0.3f; z += r.R(0.95f, 1.2f))
+            {
+                const int kind = (int)(r.F() * 3.999f);
+                if (shrubs[kind]) Place(b, shrubs[kind], { wall + r.R(-0.12f, 0.12f), 0.06f, z }, r.R(0, 6.28f), r.R(0.8f, 1.05f), 14.0f, 40.0f);
+            }
+            b.Solid(wall - 0.9f, z0, wall + 0.9f, z1, 0, 1.4f);
+        }
 }
 
 void Furniture(Builder& b)
@@ -1416,10 +1481,16 @@ void Furniture(Builder& b)
     for (const survey::Point& p : survey::lamps)
         if (std::fabs(p.x) < 180 && p.z > -185 && p.z < 230) addLamp(p.x, p.z);
 
+    const Placed scanned = LoadPlaced(b, "bench");
     auto addBench = [&](float x, float z, float yaw) {
-        const int level = StartLevel(x, z, 18.0f, 55.0f);
-        Detailed(b, seat, wood, { x, 0, z }, yaw, 1, level, 18.0f, 55.0f);
-        Detailed(b, frame, kBronze, { x, 0, z }, yaw, 1, level, 18.0f, 55.0f);
+        if (scanned)
+            Place(b, scanned, { x, 0, z }, yaw, 1, 18.0f, 55.0f);
+        else
+        {
+            const int level = StartLevel(x, z, 18.0f, 55.0f);
+            Detailed(b, seat, wood, { x, 0, z }, yaw, 1, level, 18.0f, 55.0f);
+            Detailed(b, frame, kBronze, { x, 0, z }, yaw, 1, level, 18.0f, 55.0f);
+        }
         const bool turned = std::fabs(std::sin(yaw)) > 0.7f;
         b.Solid(x - (turned ? 0.45f : 0.98f), z - (turned ? 0.98f : 0.45f), x + (turned ? 0.45f : 0.98f), z + (turned ? 0.98f : 0.45f), 0, 1.4f);
     };

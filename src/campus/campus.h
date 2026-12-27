@@ -118,6 +118,8 @@ struct Campus
     // Optional: folder holding stone/paving/granite/grass/bark/bronze .jpg detail maps
     // (see tools/fetch_assets.sh). Set before Build. Empty means fully procedural.
     std::string textureDirectory;
+    // Converted models (.kmesh). Anything missing falls back to the built-in shapes.
+    std::string modelDirectory = "assets/campus/models";
 
     void Build(Scene& scene, Quality q);
     void SetTimeOfDay(Scene& scene, float hours);

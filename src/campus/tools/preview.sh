@@ -7,7 +7,7 @@ bin="${TMPDIR:-/tmp}/campus_preview"
 out=${1:-$root/build/campus_previews}
 mkdir -p "$out" "$(dirname "$bin")"
 ${CXX:-clang++} -std=c++17 -O2 -ffast-math -I"$here/stubs" -I"$root/src" \
-  "$here/preview.cpp" "$here/../campus.cpp" "$here/../props.cpp" "$here/../landmarks.cpp" "$here/../life.cpp" "$here/../env.cpp" -o "$bin" -lpthread
+  "$here/preview.cpp" "$here/../campus.cpp" "$here/../props.cpp" "$here/../landmarks.cpp" "$here/../life.cpp" "$here/../model.cpp" "$here/../env.cpp" -o "$bin" -lpthread
 [ $# -gt 0 ] && shift
 "$bin" "$out" "$@"
 for f in "$out"/*.ppm; do

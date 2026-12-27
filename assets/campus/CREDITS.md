@@ -24,3 +24,10 @@ Material maps in pbr/, all from Poly Haven, licence CC0 1.0 (large ones reduced 
 | bronze | https://polyhaven.com/a/green_metal_rust |
 
 The limestone normal and occlusion/roughness maps are derived from its colour map.
+
+Models in models/, converted with src/campus/tools/convert_model.py (simplified, colour maps reduced to one colour per part). All from Poly Haven, licence CC0 1.0.
+
+| File | Source |
+|---|---|
+| bench.kmesh | https://polyhaven.com/a/modular_street_seating |
+| shrub0.kmesh to shrub3.kmesh | https://polyhaven.com/a/shrub_02 |
