@@ -900,7 +900,11 @@ static float3 AmbientLight(float3 n, float3 sunDir)
              + gSH[7].rgb * (1.092548f * n.x * n.z) + gSH[8].rgb * (0.546274f * (n.x * n.x - n.y * n.y));
     // Lifted: a single bounce and a clear sky alone leave shaded walls far darker
     // than the eye sees them.
-    return max(c, float3(0.0f, 0.0f, 0.0f)) * 1.45f + float3(0.016f, 0.020f, 0.032f) * NightFactor(sunDir);
+    c = max(c, float3(0.0f, 0.0f, 0.0f));
+    // A camera balances for the light it is in: left raw, the dusk sky turns brown
+    // wood and green turf mauve and grey.
+    c = lerp(float3(1.0f, 1.0f, 1.0f) * dot(c, float3(0.3f, 0.6f, 0.1f)), c, 0.62f);
+    return c * 1.45f + float3(0.016f, 0.020f, 0.032f) * NightFactor(sunDir);
 }
 
 static float3 Reflection(float3 r, float3 sunDir, float rough)
@@ -1256,6 +1260,9 @@ static void PbrApply(int id, float3 p, float3 n, float fw, inout Surf s)
         c = lerp(float3(l, l, l), c, 0.45f) * (deep * sqrt(deep));
         ratio = ratio * deep;
     }
+    // The bronze scan is painted green and the planks a dead grey: take only their
+    // wear, and keep the hues the bench and doors were given.
+    if (id == M_BRONZE || id == M_WOOD) c = s.albedo / max(level, 0.001f) * dot(c, float3(0.3f, 0.6f, 0.1f));
     s.albedo = lerp(s.albedo * lerp(float3(1.0f, 1.0f, 1.0f), float3(1.0f, 1.0f, 1.0f) * dot(ratio, float3(0.3f, 0.6f, 0.1f)), 0.75f), c * level, colour);
 
     // Surface gradients from each projection; the maps use the OpenGL green-up convention.

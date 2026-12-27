@@ -1384,6 +1384,7 @@ void Furniture(Builder& b)
 {
     const Look globe{ M_LAMP, { 0.55f, 0.52f, 0.45f }, 0.2f };
     const Look wood{ M_WOOD, { 0.22f, 0.11f, 0.05f }, 0.5f };
+    const Look iron{ M_METAL, { 0.035f, 0.034f, 0.033f }, 0.45f };
     std::array<Entity, kLodLevels> post, lantern, seat, frame;
     {
         MeshData iron[kLodLevels], glass[kLodLevels], slats[kLodLevels], ends[kLodLevels];
@@ -1419,7 +1420,7 @@ void Furniture(Builder& b)
     auto addBench = [&](float x, float z, float yaw) {
         const int level = StartLevel(x, z, 18.0f, 55.0f);
         Detailed(b, seat, wood, { x, 0, z }, yaw, 1, level, 18.0f, 55.0f);
-        Detailed(b, frame, kBronze, { x, 0, z }, yaw, 1, level, 18.0f, 55.0f);
+        Detailed(b, frame, iron, { x, 0, z }, yaw, 1, level, 18.0f, 55.0f);
         const bool turned = std::fabs(std::sin(yaw)) > 0.7f;
         b.Solid(x - (turned ? 0.45f : 0.98f), z - (turned ? 0.98f : 0.45f), x + (turned ? 0.45f : 0.98f), z + (turned ? 0.98f : 0.45f), 0, 1.4f);
     };
