@@ -35,6 +35,8 @@ public:
         ID3D11Buffer* lightCB = nullptr;
         ID3D11ShaderResourceView* shadowMap = nullptr;
         ID3D11SamplerState* shadowSampler = nullptr;
+        float cascadeInfo[4] = {};
+        bool debugView = false; // show the lighting pass untouched
         ID3D11VertexShader* surfaceVS = nullptr;
         ID3D11InputLayout* surfaceLayout = nullptr;
         // Writes the camera constants (b0) for a view.

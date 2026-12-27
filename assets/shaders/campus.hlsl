@@ -721,6 +721,7 @@ cbuffer ShadowCB : register(b2)
 Texture2DArray<float> gShadowMap : register(t0);
 Texture2D<float4> gDetailMap : register(t5); // optional scanned albedo (PbrMaterial::textures.albedo)
 SamplerComparisonState gShadowSamplerLinear : register(s1);
+SamplerState gShadowSamplerPoint : register(s3);
 
 // Shared with campus_post.hlsl and CinematicD3D11::FrameData.
 cbuffer FrameCB : register(b5)
@@ -737,6 +738,7 @@ cbuffer FrameCB : register(b5)
     float4 gToggles;  // x image based light, y ground bounce, z ambient occlusion, w planar reflection
     float4 gToggles2; // x detail textures, y quality, z exposure, w bloom strength
     float4 gPost;     // x auto exposure, y temporal AA, z history valid, w lamp count
+    float4 gCascadeInfo; // texel size in metres per cascade, w depth range
     float4 gSH[9];
     float4 gLampPos[24];
     float4 gLampRgb[24];
@@ -916,25 +918,72 @@ float4 VSShadowMain(VSIn v) : SV_POSITION
     return mul(WorldPos(v), gShadowViewProj);
 }
 
-static float ShadowVisibility(float3 wpos, float3 N, float3 L)
+// Percentage closer soft shadows: find how far away the casters are, then filter
+// over a penumbra that widens with that distance. The tap pattern is fixed, so the
+// result does not crawl or flicker from frame to frame.
+static float2 Vogel(int i, int count)
 {
-    if (gShadowStrength <= 0.0f || gCascadeCount == 0u) return 1.0f;
-    float4 clip = mul(float4(wpos, 1.0f), gViewProj);
-    float z = clip.z / max(clip.w, 0.000001f);
-    int c = 0;
-    if (gCascadeCount > 1u && z > gCascadeSplitsNdc.x) c = 1;
-    if (gCascadeCount > 2u && z > gCascadeSplitsNdc.y) c = 2;
-    float3 p = wpos + N * (0.02f + 0.03f * (float)c);
+    float r = sqrt(((float)i + 0.5f) / (float)count);
+    float a = (float)i * 2.399963f;
+    return float2(cos(a), sin(a)) * r;
+}
+
+static float SoftShadow(float3 wpos, float3 N, float3 L, int c)
+{
+    float texel = gCascadeInfo[c];
+    float slope = 1.0f - saturate(dot(N, L));
+    float3 p = wpos + N * (0.015f + texel * (0.8f + 1.6f * slope));
     float4 lp = mul(float4(p, 1.0f), gLightViewProj[c]);
     float3 ndc = lp.xyz / max(lp.w, 0.000001f);
     float2 uv = ndc.xy * float2(0.5f, -0.5f) + float2(0.5f, 0.5f);
-    if (uv.x < 0.0f || uv.x > 1.0f || uv.y < 0.0f || uv.y > 1.0f || ndc.z < 0.0f || ndc.z > 1.0f) return 1.0f;
-    float depth = ndc.z - gShadowBias * (1.0f + 2.0f * (1.0f - saturate(dot(N, L))));
+    float depth = ndc.z - (0.02f + texel * (0.6f + 1.5f * slope)) / gCascadeInfo.w;
+    float uvPerMetre = gShadowTexelSize.x / texel;
+
+    float blockers = 0.0f;
+    float count = 0.0f;
+    for (int s = 0; s < 8; ++s)
+    {
+        float d = gShadowMap.SampleLevel(gShadowSamplerPoint, float3(uv + Vogel(s, 8) * (0.55f * uvPerMetre), (float)c), 0.0f).r;
+        if (d < depth)
+        {
+            blockers += d;
+            count += 1.0f;
+        }
+    }
+    // The sun is half a degree wide; a slightly wider one reads softer and calmer.
+    float penumbra = count > 0.0f ? (ndc.z - blockers / count) * gCascadeInfo.w * 0.022f : 0.0f;
+    float radius = clamp(penumbra, max(texel * 1.4f, 0.035f), 0.75f) * uvPerMetre;
     float sum = 0.0f;
-    for (int y = -1; y <= 1; ++y)
-        for (int x = -1; x <= 1; ++x)
-            sum += gShadowMap.SampleCmpLevelZero(gShadowSamplerLinear, float3(uv + float2((float)x, (float)y) * gShadowTexelSize * 1.25f, (float)c), depth);
-    return lerp(1.0f, sum / 9.0f, saturate(gShadowStrength));
+    for (int s = 0; s < 16; ++s)
+        sum += gShadowMap.SampleCmpLevelZero(gShadowSamplerLinear, float3(uv + Vogel(s, 16) * radius, (float)c), depth);
+    return sum / 16.0f;
+}
+
+// How far inside a cascade a point is, as a fraction of its width.
+static float CascadeMargin(float3 p, int c)
+{
+    float4 lp = mul(float4(p, 1.0f), gLightViewProj[c]);
+    float3 ndc = lp.xyz / max(lp.w, 0.000001f);
+    float2 uv = ndc.xy * float2(0.5f, -0.5f) + float2(0.5f, 0.5f);
+    if (ndc.z < 0.0f || ndc.z > 1.0f) return -1.0f;
+    return min(min(uv.x, 1.0f - uv.x), min(uv.y, 1.0f - uv.y));
+}
+
+// The finest cascade that holds the point, blended into the next one near its edge.
+static float ShadowVisibility(float3 wpos, float3 N, float3 L)
+{
+    if (gShadowStrength <= 0.0f || gCascadeCount == 0u) return 1.0f;
+    for (int c = 0; c < (int)gCascadeCount; ++c)
+    {
+        float margin = CascadeMargin(wpos, c);
+        if (margin <= 0.01f) continue;
+        float v = SoftShadow(wpos, N, L, c);
+        float inside = saturate((margin - 0.01f) / 0.08f);
+        if (inside < 1.0f)
+            v = lerp(c + 1 < (int)gCascadeCount ? SoftShadow(wpos, N, L, c + 1) : 1.0f, v, inside);
+        return lerp(1.0f, v, saturate(gShadowStrength));
+    }
+    return 1.0f;
 }
 
 // The sun's true direction travels in a zero intensity spot light with group mask 0
@@ -1006,6 +1055,8 @@ float4 PSMain(VSOut i) : SV_TARGET
     float dist = length(gCameraPos - i.wpos);
     float shadow = 1.0f;
     if ((i.flags & 1u) != 0u && id != M_SKY) shadow = ShadowVisibility(i.wpos, N, KeyDir(sunDir));
+    // KING_SHADOW_DEBUG=1: the shadow factor alone, for tests/shadow_rotation.py.
+    if (gCascadeSplitsNdc.w > 0.5f) return float4(shadow.xxx * 0.8f + 0.1f, 1.0f);
     gPixelOcclusion = ScreenOcclusion(i.pos.xy, dist);
 
     float3 refl = float3(0.0f, 0.0f, 0.0f);

@@ -147,6 +147,8 @@ void ShadowsD3D11::Shutdown()
 
     SafeRelease((IUnknown*)mShadowRS);
     mShadowRS = nullptr;
+    SafeRelease((IUnknown*)mShadowRSTwoSided);
+    mShadowRSTwoSided = nullptr;
 
     SafeRelease((IUnknown*)mShadowSRV);
     mShadowSRV = nullptr;
@@ -303,6 +305,12 @@ void ShadowsD3D11::EnsureResources(RenderDeviceD3D11& device, uint32_t cascadeCo
     rs.SlopeScaledDepthBias = 1.25f;
     rs.DepthBiasClamp = 0.0f;
     (void)d->CreateRasterizerState(&rs, &mShadowRS);
+    SafeRelease((IUnknown*)mShadowRSTwoSided);
+    mShadowRSTwoSided = nullptr;
+    rs.CullMode = D3D11_CULL_NONE;
+    rs.DepthBias = 2;
+    rs.SlopeScaledDepthBias = 1.5f;
+    (void)d->CreateRasterizerState(&rs, &mShadowRSTwoSided);
 
     mShadowMapSize = size;
     mShadowCascadeCount = cascades;
@@ -386,6 +394,31 @@ bool ShadowsD3D11::ComputeCascades(
         return out;
     };
 
+    mTwoSided = settings.aroundViewer;
+    if (settings.aroundViewer)
+    {
+        constexpr float kTowardSun = 500.0f; // how far away a caster can be
+        const float largest = settings.radius[kMaxCascades - 1];
+        // A light view with a fixed origin, so snapping to texels holds as the viewer moves.
+        const XMMATRIX lv = XMMatrixLookAtLH(XMVectorZero(), dir, up);
+        const XMVECTOR at = XMVector3TransformCoord(XMVectorSet(settings.viewer.x, settings.viewer.y, settings.viewer.z, 1.0f), lv);
+        for (uint32_t c = 0; c < cascadeCount; ++c)
+        {
+            const float r = settings.radius[c];
+            const float texel = 2.0f * r / shadowSize;
+            const float cx = std::floor(XMVectorGetX(at) / texel) * texel;
+            const float cy = std::floor(XMVectorGetY(at) / texel) * texel;
+            const float cz = XMVectorGetZ(at);
+            outCascadeViewProj[c] = storeMat(lv * XMMatrixOrthographicOffCenterLH(cx - r, cx + r, cy - r, cy + r, cz - kTowardSun, cz + largest));
+            mCascadeInfo[c] = texel;
+        }
+        mCascadeInfo[3] = kTowardSun + largest;
+        outShadowBias = 0.06f / mCascadeInfo[3];
+        outShadowTexelSize[0] = 1.0f / shadowSize;
+        outShadowTexelSize[1] = 1.0f / shadowSize;
+        return true;
+    }
+
     auto computeCascadeVP = [&](float zNearNdc, float zFarNdc) -> Mat4x4
     {
         const XMVECTOR clipCorners[8] = {
@@ -431,7 +464,8 @@ bool ShadowsD3D11::ComputeCascades(
         const float xyPad = std::max(2.0f, 0.05f * std::max(baseExtentX, baseExtentY));
         const float zPad = std::max(10.0f, 0.10f * baseExtentZ);
 
-        float nearLS = minZ - zPad;
+        // Casters between the slice and the sun still shadow it.
+        float nearLS = minZ - zPad - 300.0f;
         float farLS = maxZ + zPad;
         if (farLS < nearLS + 1.0f)
             farLS = nearLS + 1.0f;
@@ -550,7 +584,7 @@ void ShadowsD3D11::Render(
         dc->OMSetRenderTargets(0, nullptr, mShadowDSV[c]);
         dc->ClearDepthStencilView(mShadowDSV[c], D3D11_CLEAR_DEPTH, 1.0f, 0);
         dc->RSSetViewports(1, &mShadowViewport);
-        dc->RSSetState(mShadowRS);
+        dc->RSSetState(mTwoSided && mShadowRSTwoSided ? mShadowRSTwoSided : mShadowRS);
 
         dc->IASetInputLayout(inputLayout);
         dc->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -599,7 +633,7 @@ void ShadowsD3D11::Render(
                 ctx->OMSetRenderTargets(0, nullptr, mShadowDSV[c]);
                 ctx->ClearDepthStencilView(mShadowDSV[c], D3D11_CLEAR_DEPTH, 1.0f, 0);
                 ctx->RSSetViewports(1, &mShadowViewport);
-                ctx->RSSetState(mShadowRS);
+                ctx->RSSetState(mTwoSided && mShadowRSTwoSided ? mShadowRSTwoSided : mShadowRS);
                 ctx->IASetInputLayout(inputLayout);
                 ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
                 ctx->VSSetShader(mVSShadow, nullptr, 0);

@@ -183,7 +183,7 @@ public:
     void Configure(RenderSettings& settings) const override
     {
         settings.shadowMaxDistance = 240.0f;
-        settings.shadowMapSize = mSettings.quality == RenderQuality::Low ? 1024u : 2048u;
+        settings.shadowMapSize = mSettings.quality == RenderQuality::Low ? 1024u : mSettings.quality == RenderQuality::Medium ? 2048u : 3072u;
         settings.cinematic = &mSettings;
     }
 
