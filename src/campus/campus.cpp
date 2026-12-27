@@ -1,6 +1,7 @@
 #include "campus.h"
 #include "geom.h"
 #include "landmarks.h"
+#include "life.h"
 #include "props.h"
 #include "survey_data.h"
 
@@ -234,6 +235,7 @@ const std::vector<P2> kBelt = { { 0.0f, 4.6f }, { 0.22f, 4.62f }, { 0.22f, 4.78f
 const std::vector<P2> kFrieze = { { 0.0f, 17.2f }, { 0.34f, 17.22f }, { 0.34f, 17.62f }, { 0.40f, 17.66f }, { 0.40f, 17.76f }, { 0.30f, 17.78f },
                                   { 0.30f, 18.55f }, { 0.44f, 18.62f }, { 0.44f, 18.78f } };
 const std::vector<P2> kCornice = { { 0.44f, 18.78f }, { 0.44f, 19.0f }, { 0.92f, 19.02f }, { 0.92f, 19.24f }, { 1.02f, 19.38f }, { 1.02f, 19.46f }, { 0.05f, 19.6f } };
+const std::vector<P2> kAtticCornice = { { 0.0f, 4.7f }, { 0.12f, 4.74f }, { 0.12f, 4.95f }, { 0.42f, 5.1f }, { 0.42f, 5.3f }, { 0.0f, 5.4f } };
 
 BayMeshes MakeBay(Builder& b)
 {
@@ -625,7 +627,7 @@ BayMeshes MakeAttic(Builder& b)
     WindowGrid(frame, -0.95f, 0.95f, 1.1f, 3.7f, 0.36f, 3, 0.85f);
     trim.Box({ -1.1f, 0.9f, -0.14f }, { 1.1f, 1.1f, 0.0f });
     trim.Box({ -1.1f, 3.7f, -0.12f }, { 1.1f, 3.92f, 0.0f });
-    Moulding(trim, -w, w, { { 0.0f, 4.7f }, { 0.12f, 4.74f }, { 0.12f, 4.95f }, { 0.42f, 5.1f }, { 0.42f, 5.3f }, { 0.0f, 5.4f } });
+    Moulding(trim, -w, w, kAtticCornice);
     stone.Box({ -w, 5.4f, -0.05f }, { w, 6.0f, 0.4f }, 32 | 16);
     trim.Box({ -w, 5.9f, -0.12f }, { w, 6.0f, 0.45f }, 32 | 16 | 4 | 8);
     BayMeshes out;
@@ -735,6 +737,12 @@ void Classical(Builder& b, const Facades& f, const std::vector<Footprint>& all, 
                 for (const P2& q : profile) scaled.push_back({ q.a, q.b * base });
                 pier.Sweep(turn, scaled, false);
             }
+            if (attic > 0)
+            {
+                std::vector<P2> scaled;
+                for (const P2& q : kAtticCornice) scaled.push_back({ q.a, 21.0f + q.b * attic / 6.0f });
+                pier.Sweep(turn, scaled, false);
+            }
         }
     }
 }
@@ -840,7 +848,7 @@ void City(Builder& b)
         const bool near = std::fabs(x) < 170 && z > -120 && z < 240;
         if (fp.kind == 0 && near)
             Classical(b, facades, all, i, i == 0);
-        else if (near)
+        else if (near || (std::fabs(x) < 270 && z > -120 && z < 320))
         {
             // Ribbon windows on the Student Center and its like, glass on the tall laboratories.
             const bool ribbons = std::strcmp(refs[i], "W20") == 0 || std::strcmp(refs[i], "9") == 0 || std::strcmp(refs[i], "13") == 0 || i % 7 == 3;
@@ -1534,6 +1542,112 @@ void StataCentre(Builder& b, float cx, float cz)
     }
 }
 
+// Creates the moving things; Animate places them.
+void Life(Builder& b)
+{
+    Campus& c = b.campus;
+    Rng r{ 2024u };
+    auto mesh = [&](const MeshData& m) { return b.UploadInstanced(m).front(); };
+    auto add = [&](Campus::Mover& m, Entity geometry, const Look& look, bool shadows = true) {
+        const Entity e = b.Instance(geometry, look, V3(0, 0, 0), 0, 1, 0, shadows);
+        m.part[m.parts++] = e;
+        return e;
+    };
+
+    MeshData paint, pane, dark, head, tail;
+    MakeCar(paint, pane, dark, head, tail);
+    const Entity carPaint = mesh(paint), carGlass = mesh(pane), carDark = mesh(dark), carHead = mesh(head), carTail = mesh(tail);
+    const Look colours[5] = { { 22, { 0.45f, 0.46f, 0.48f }, 0.25f }, { 22, { 0.02f, 0.02f, 0.025f }, 0.2f }, { 22, { 0.70f, 0.70f, 0.68f }, 0.3f },
+                              { 22, { 0.30f, 0.02f, 0.015f }, 0.2f }, { 22, { 0.03f, 0.09f, 0.22f }, 0.2f } };
+    const Look cabin{ 22, { 0.015f, 0.022f, 0.03f }, 0.05f }, rubber{ 22, { 0.012f, 0.012f, 0.013f }, 0.8f };
+    // The shader's lamp material lights itself at dusk. Id 23 is reserved for coloured lamps.
+    const Look white{ M_LAMP, { 0.75f, 0.74f, 0.70f }, 0.2f }, red{ 23, { 0.25f, 0.01f, 0.01f }, 0.2f };
+    c.routes = MakeRoutes();
+    for (size_t k = 0; k < c.routes.size(); ++k)
+    {
+        const Campus::Route& route = c.routes[k];
+        const float length = route.length.back(), speed = r.R(8.0f, 11.0f);
+        const int directions = route.oneWay ? 1 : 2;
+        const int count = std::min(12, std::max(1, (int)(length / (b.high ? 75.0f : 150.0f))));
+        for (int way = 0; way < directions; ++way)
+            for (int i = 0; i < count; ++i)
+            {
+                Campus::Mover m{ Campus::Mover::Car };
+                m.route = (int)k;
+                m.a = length * ((float)i + r.R(-0.25f, 0.25f)) / (float)count;
+                m.b = speed;
+                m.c = way ? -1.0f : 1.0f;
+                // Keep right: one side of the centre line, or one of two lanes on a one way street.
+                m.d = route.oneWay ? (i % 2 ? 0.22f : -0.22f) * route.width : 0.24f * route.width;
+                add(m, carPaint, colours[(int)(r.F() * 4.999f)]);
+                add(m, carGlass, cabin);
+                add(m, carDark, rubber);
+                add(m, carHead, white, false);
+                add(m, carTail, red, false);
+                c.movers.push_back(m);
+            }
+    }
+
+    MeshData hull, sail, rig;
+    MakeBoat(hull, sail, rig);
+    const Entity boatHull = mesh(hull), boatSail = mesh(sail), boatRig = mesh(rig);
+    const Look gel{ 22, { 0.62f, 0.63f, 0.62f }, 0.3f }, cloth{ 22, { 0.78f, 0.77f, 0.72f }, 0.8f }, stripe{ 22, { 0.55f, 0.05f, 0.03f }, 0.8f };
+    for (int i = 0; i < 30; ++i)
+    {
+        Campus::Mover m{ Campus::Mover::Boat };
+        const bool close = i < 10; // off the Cambridge bank, where they can be seen
+        m.c = r.R(14.0f, 30.0f);
+        // Both groups stay clear of the Massachusetts Avenue bridge.
+        m.a = close ? -105.0f + 24.0f * (float)i + r.R(-8, 8) : -90.0f + 36.0f * (float)(i - 10) + r.R(-12, 12);
+        m.e = close ? r.R(-265.0f, -215.0f) : r.R(-460.0f, -290.0f);
+        m.b = r.R(1.6f, 3.0f);
+        m.d = r.R(0, 6.28f);
+        add(m, boatHull, gel);
+        add(m, boatSail, i % 5 == 2 ? stripe : cloth);
+        add(m, boatRig, kFrame);
+        c.movers.push_back(m);
+    }
+
+    const Look moth{ 22, { 0.55f, 0.42f, 0.22f }, 0.9f };
+    MeshData swarmA, swarmB;
+    MakeSwarm(swarmA, 1);
+    MakeSwarm(swarmB, 2);
+    const Entity swarms[2] = { mesh(swarmA), mesh(swarmB) };
+    for (const LampInfo& lamp : c.lights)
+    {
+        if (std::fabs(lamp.position.y - LAMP_Y) > 0.01f || std::fabs(lamp.position.x) > 40.0f || std::fabs(lamp.position.z) > 90.0f) continue;
+        for (int i = 0; i < 2; ++i)
+        {
+            Campus::Mover m{ Campus::Mover::Insects };
+            m.a = lamp.position.x;
+            m.b = lamp.position.y;
+            m.e = lamp.position.z;
+            m.c = i ? -3.4f : 2.3f;
+            m.d = r.R(0, 6.28f);
+            add(m, swarms[i], moth, false);
+            c.movers.push_back(m);
+        }
+    }
+
+    MeshData gull;
+    MakeGull(gull);
+    const Entity bird = mesh(gull);
+    const Look feathers{ 22, { 0.62f, 0.62f, 0.60f }, 0.8f };
+    for (int i = 0; i < 24; ++i)
+    {
+        Campus::Mover m{ Campus::Mover::Bird };
+        const bool court = i < 9;
+        m.a = court ? r.R(-25, 25) : r.R(-220, 260);
+        m.e = court ? r.R(-20, 40) : r.R(-420, -200);
+        m.c = r.R(18.0f, 55.0f);
+        m.b = r.R(6.0f, 9.0f) * (i % 3 == 0 ? -1.0f : 1.0f);
+        m.d = r.R(0, 6.28f);
+        m.f = court ? r.R(34.0f, 62.0f) : r.R(8.0f, 35.0f);
+        add(m, bird, feathers, false);
+        c.movers.push_back(m);
+    }
+}
+
 void SkyDome(Builder& b)
 {
     MeshData m;
@@ -1575,6 +1689,7 @@ void Campus::Build(Scene& scene, Quality q)
     Planting(b);
     Furniture(b);
     Distance(b);
+    Life(b);
     SkyDome(b);
     b.Flush();
 
@@ -1595,6 +1710,7 @@ void Campus::Build(Scene& scene, Quality q)
         l.range = 0.001f;
     }
     SetTimeOfDay(scene, 15.8f);
+    Animate(*this, scene, 0.0);
     spawn = { 0.0f, 1.7f, -50.0f };
 
     flythrough = {
@@ -1642,6 +1758,14 @@ void Campus::SetTimeOfDay(Scene& scene, float hours)
     }
     if (Transform* t = scene.reg.transforms.TryGet(skyInfoEntity)) t->position = s;
     if (Light* l = scene.reg.lights.TryGet(skyInfoEntity)) l->direction = { -s.x, -s.y, -s.z };
+
+    // Moths come out and gulls go in.
+    const bool dark = s.y < 0.05f;
+    if (dark != night)
+    {
+        night = dark;
+        Animate(*this, scene, clock);
+    }
 }
 
 bool Campus::Move(Float3& position, Float3 velocity, float dt)
@@ -1663,8 +1787,9 @@ bool Campus::Move(Float3& position, Float3 velocity, float dt)
         if (b.x0 < px + reach && b.x1 > px - reach && b.z0 < pz + reach && b.z1 > pz - reach) nearBoxes.push_back(&b);
     for (const Segment& w : walls)
         if (min(w.x0, w.x1) < px + reach && max(w.x0, w.x1) > px - reach && min(w.z0, w.z1) < pz + reach && max(w.z0, w.z1) > pz - reach) nearWalls.push_back(&w);
-    for (const Post& p : posts)
-        if (std::fabs(p.x - px) < reach + p.radius && std::fabs(p.z - pz) < reach + p.radius) nearPosts.push_back(&p);
+    for (const std::vector<Post>* set : { &posts, &traffic })
+        for (const Post& p : *set)
+            if (std::fabs(p.x - px) < reach + p.radius && std::fabs(p.z - pz) < reach + p.radius) nearPosts.push_back(&p);
 
     auto groundAt = [&](float x, float z, float from) {
         float g = 0.0f;
@@ -1734,8 +1859,10 @@ bool Campus::Move(Float3& position, Float3 velocity, float dt)
     return grounded;
 }
 
-void Campus::Update(Scene& scene, const Float3& camera)
+void Campus::Update(Scene& scene, const Float3& camera, double seconds)
 {
+    clock = seconds >= 0.0 ? seconds : clock + 1.0 / 60.0;
+    Animate(*this, scene, clock);
     for (LodItem& item : lods)
     {
         const float dx = item.x - camera.x, dz = item.z - camera.z;

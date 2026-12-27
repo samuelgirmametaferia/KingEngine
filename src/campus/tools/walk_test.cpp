@@ -155,8 +155,11 @@ void Look(V eye)
 
 void Collect(const Scene& scene, const Campus& c)
 {
+    std::unordered_set<Entity> moving;
+    for (const Campus::Mover& m : c.movers) moving.insert(m.part, m.part + m.parts);
     for (Entity e : c.entities)
     {
+        if (moving.count(e)) continue;
         const MeshRenderer& r = *scene.reg.renderers.TryGet(e);
         const int id = (int)(r.material.albedo.w + 0.5f) % 32;
         if (id == 0 || id == 5 || id == 9) continue; // sky, grass blades, leaves
@@ -193,6 +196,7 @@ size_t Run(Quality q)
     Scene scene;
     Campus c;
     c.Build(scene, q);
+    c.traffic.clear(); // cars move on; the test is of the fixed scene
     gTris.clear();
     gGrid.clear();
     gFailures.clear();
