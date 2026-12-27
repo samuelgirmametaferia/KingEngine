@@ -230,7 +230,7 @@ float4 PSVolume(FSOut i) : SV_TARGET
         float range = gLampPos[k].w;
         float h2 = max(dot(to, to) - along * along, 0.0f);
         if (h2 >= range * range) continue;
-        float h = sqrt(h2 + 0.06f);
+        float h = sqrt(h2 + 0.4f);
         float half0 = sqrt(range * range - h2);
         float t0 = max(along - half0, 0.0f);
         float t1 = min(along + half0, dist);
