@@ -239,24 +239,17 @@ float4 PSVolume(FSOut i) : SV_TARGET
         float window = 1.0f - h2 / (range * range);
         sum += gLampRgb[k].rgb * (integral * window * window * 1.3f);
 
-        // The lantern throws most of its light down: a soft cone under each lamp.
-        const float reach = 4.5f;
+        // Damp evening air makes a round glow about each globe, brightest at the
+        // glass and gone by a few metres.
+        const float reach = 3.2f;
         if (h2 >= reach * reach) continue;
+        float near = sqrt(h2 + 0.12f);
         float width = sqrt(reach * reach - h2);
         float a = max(along - width, 0.0f);
-        float stride = (min(along + width, dist) - a) / 8.0f;
-        if (stride <= 0.0f) continue;
-        float cone = 0.0f;
-        float s = a + stride * Jitter(i.pos.xy);
-        for (int n = 0; n < 8; ++n)
-        {
-            float3 v = gEye.xyz + dir * s - gLampPos[k].xyz;
-            float d2 = dot(v, v);
-            float down = -v.y / sqrt(d2 + 0.0001f);
-            cone += smoothstep(0.62f, 0.86f, down) * saturate(1.0f - d2 / (reach * reach)) / (0.6f + d2 * 0.35f);
-            s += stride;
-        }
-        sum += gLampRgb[k].rgb * (cone * stride * 4.5f);
+        float b = min(along + width, dist);
+        if (b <= a) continue;
+        float fade = 1.0f - sqrt(h2) / reach;
+        sum += gLampRgb[k].rgb * ((atan((b - along) / near) - atan((a - along) / near)) / near * fade * fade * fade * 2.4f);
     }
     return float4(sum, dist);
 }
