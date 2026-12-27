@@ -38,8 +38,6 @@ public:
     ID3D11PixelShader* Depth() const { return mPSDepth; }
     ID3D11PixelShader* Lit() const { return mPSMain; }
     ID3D11PixelShader* Mirrored() const { return mPSReflect; }
-    // The lit pass shades only what the prepass kept: depth must be equal, not merely nearer.
-    ID3D11DepthStencilState* SameDepth() const { return mSameDepth; }
     ID3D11RasterizerState* TwoSided() const { return mTwoSided; }
     ID3D11RasterizerState* TwoSidedScissored() const { return mTwoSidedScissored; }
 
@@ -54,7 +52,6 @@ private:
     ID3D11RasterizerState* mTwoSided = nullptr;
     ID3D11RasterizerState* mTwoSidedScissored = nullptr;
     ID3D11SamplerState* mSampler = nullptr;
-    ID3D11DepthStencilState* mSameDepth = nullptr;
     ID3D11ShaderResourceView* mAtlas = nullptr;
     std::string mAtlasPath;
 };

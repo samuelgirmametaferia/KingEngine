@@ -1345,12 +1345,13 @@ Placed LoadPlaced(Builder& b, const char* name)
     return out;
 }
 
-void Place(Builder& b, const Placed& model, V3 pos, float yaw, float scale, float near, float far)
+void Place(Builder& b, const Placed& model, V3 pos, float yaw, float scale, float near, float far, bool dissolve = false)
 {
     const int level = StartLevel(pos.x, pos.z, near, far);
     for (const Placed::Part& part : model.parts)
     {
-        if (part.look.id != M_CARD)
+        // Trees dissolve between levels; small plants swap like everything else.
+        if (part.look.id != M_CARD || !dissolve)
         {
             Detailed(b, part.mesh, part.look, pos, yaw, scale, level, near, far);
             continue;
@@ -1409,7 +1410,7 @@ void Planting(Builder& b)
         const Placed& oak = oaks[(int)(yaw * 3.0f) % 3];
         if (oak)
         {
-            Place(b, oak, p, yaw, scale * 1.08f, 31.0f, 84.0f);
+            Place(b, oak, p, yaw, scale * 1.08f, 31.0f, 84.0f, true);
             if (std::fabs(t.x) < 101 && t.z > -174 && t.z < 137) b.Post(t.x, t.z, 0.55f * scale, 0, 4);
             continue;
         }

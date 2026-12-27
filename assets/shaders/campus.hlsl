@@ -1069,19 +1069,20 @@ CardShadowOut VSCardShadow(CardIn v)
 
 static float4 CardCut(float2 uv, float2 pixel, float2 keep, float3 wpos)
 {
-    float4 texel = gCardAtlas.Sample(gCardSampler, uv);
+    // Almost a level blurrier than usual: coverage is kept, and fine holes stop sparkling.
+    float4 texel = gCardAtlas.SampleBias(gCardSampler, uv, 0.9f);
     // A card seen edge on smears into a streak; thin it away instead.
     float3 face = normalize(cross(ddx(wpos), ddy(wpos)));
     float open = abs(dot(face, normalize(gCameraPos - wpos))) * 5.0f;
     clip(texel.a - 0.5f);
     float noise = frac(52.9829189f * frac(dot(pixel, float2(0.06711056f, 0.00583715f))));
-    if (noise < keep.x || noise >= keep.y || frac(noise * 7.13f) >= open) discard;
+    if (noise < keep.x || noise >= keep.y || open < 0.55f) discard;
     return texel;
 }
 
 void PSCardDepth(CardOut i) { CardCut(i.card.xy, i.pos.xy, i.keep, i.wpos); }
 
-void PSCardShadow(CardShadowOut i) { clip(gCardAtlas.Sample(gCardSampler, i.uv).a - 0.5f); }
+void PSCardShadow(CardShadowOut i) { clip(gCardAtlas.SampleBias(gCardSampler, i.uv, 0.9f).a - 0.5f); }
 
 // The atlas leaves are a fresh studio green; the court's in summer are duller and
 // lean yellow-grey, and no two cards are quite alike.
@@ -1465,8 +1466,8 @@ float4 PSReflect(VSOut i) : SV_TARGET
 
 float4 PSCardMain(CardOut i) : SV_TARGET
 {
-    // The depth prepass has already cut these out; only visible pixels arrive.
-    float3 texel = gCardAtlas.Sample(gCardSampler, i.card.xy).rgb;
+    // Cut out exactly as in the prepass, so only the leaf in front is shaded.
+    float3 texel = CardCut(i.card.xy, i.pos.xy, i.keep, i.wpos).rgb;
     float3 color = CardColor(texel, i.card.z, i.card.w, i.albedo.rgb);
     float3 N = CardNormal(i.nrm, i.wpos);
     float3 sunDir = SunDirection();
