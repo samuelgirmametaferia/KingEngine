@@ -1702,7 +1702,8 @@ void Planting(Builder& b)
             const float y = at.rotation.y, w = at.rotation.w;
             at.rotation = { ax * w - az * y, aw * y, az * w + ax * y, aw * w };
         }
-    };
+        // How far the trunk now reaches from its foot, up to head height, per unit of scale.
+        return 0.58f * wide + 2.2f * std::sin(lean);    };
     for (const survey::Point& t : survey::trees)
     {
         if (std::fabs(t.x) > 230 || t.z < -185 || t.z > 260) continue;
@@ -1721,8 +1722,8 @@ void Planting(Builder& b)
             // The few before the steps are young ones, which leave the lettering clear.
             const bool young = std::fabs(t.x) < 30 && t.z > 45 && t.z < 70;
             Place(b, oak, p, yaw, scale * (young ? 0.62f : 1.08f), 31.0f, 84.0f, true);
-            vary(first);
-            if (std::fabs(t.x) < 101 && t.z > -174 && t.z < 137) b.Post(t.x, t.z, 0.62f * scale, 0, 4);
+            const float reach = vary(first) * scale * (young ? 0.62f : 1.08f);
+            if (std::fabs(t.x) < 101 && t.z > -174 && t.z < 137) b.Post(t.x, t.z, reach, 0, 4);
             continue;
         }
         Detailed(b, wood[kind][v], kind == 3 ? birchBark : bark, p, yaw, scale, level, 32.0f, 85.0f);
