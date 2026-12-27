@@ -130,8 +130,30 @@ struct Campus
     bool jumpRequested = false;
     void RequestJump() { jumpRequested = true; } // call on the jump key; used by the next Move
 
-    // Call once a frame with the camera position, walking or flying: swaps levels of detail.
-    void Update(Scene& scene, const Float3& camera);
+    // Call once a frame with the camera position, walking or flying: swaps levels of detail
+    // and moves the cars, boats, insects and birds to where they are at `seconds`. Pass the
+    // scene clock so that recordings repeat; left out, each call advances a sixtieth of a second.
+    void Update(Scene& scene, const Float3& camera, double seconds = -1.0);
+
+    struct Route // a street to drive along
+    {
+        std::vector<Float3> points;
+        std::vector<float> length; // distance to each point
+        float width = 0;
+        bool oneWay = false;
+    };
+    struct Mover
+    {
+        enum Kind { Car, Boat, Insects, Bird } kind;
+        Entity part[5];
+        int parts = 0;
+        int route = 0;
+        float a = 0, b = 0, c = 0, d = 0, e = 0, f = 0; // meaning depends on the kind
+    };
+    std::vector<Route> routes;
+    std::vector<Mover> movers;
+    double clock = 0;
+    bool night = false;
 
     struct LodItem
     {
@@ -161,6 +183,7 @@ struct Campus
     std::vector<Box> boxes;
     std::vector<Post> posts;
     std::vector<Segment> walls;
+    std::vector<Post> traffic; // cars, refreshed by Update
 
     // For the grass renderer. Cell (i, j) is centred at
     // (originX + (i + 0.5) * cellSize, originZ + (j + 0.5) * cellSize) and stored at j * width + i.

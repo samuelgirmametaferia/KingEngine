@@ -235,6 +235,10 @@ int main(int argc, char** argv)
     std::printf("build %.0f ms, meshes %u, instances %u, batches %u, unique tris %llu, instanced tris %llu, lights %zu\n", st.buildMilliseconds, st.meshes,
                 st.instances, st.batches, (unsigned long long)st.uniqueTriangles, (unsigned long long)st.instancedTriangles, c.lights.size());
 
+    // Pose the moving things for the first view asked for, as the app would.
+    if (argc > 2 && std::string(argv[2]).find("night") != std::string::npos) c.SetTimeOfDay(scene, 21.5f);
+    c.Update(scene, c.spawn, 40.0);
+
     std::unordered_map<Entity, int> blasOf;
     std::vector<AABB> boxes;
     for (Entity e : c.entities)
@@ -300,6 +304,11 @@ int main(int argc, char** argv)
         { "east", { 70, 40, -30 }, { 220, 35, 90 }, 66, 15.0f },
         { "boston", { 40, 26, -150 }, { 150, 40, -700 }, 55, 16.0f },
         { "boston_night", { 40, 26, -150 }, { 150, 40, -700 }, 55, 21.0f },
+        { "street", { -138, 3.5f, -20 }, { -158, 1.0f, 30 }, 62, 16.0f },
+        { "street_night", { -138, 3.5f, -20 }, { -158, 1.0f, 30 }, 62, 21.0f },
+        { "river_boats", { 40, 9, -150 }, { 40, 1, -300 }, 60, 16.0f },
+        { "moths_night", { -15.2f, 3.0f, -10.4f }, { -17.6f, 3.75f, -8.4f }, 45, 21.5f },
+        { "gulls", { 0, 1.7f, -30 }, { 0, 40, 40 }, 60, 14.0f },
         { "plan", { 0, 420, 59 }, { 0, 0, 60 }, 50, 12.0f },
         { "south", { 0, 30, 60 }, { 0, 4, -300 }, 60, 15.0f },
     };
