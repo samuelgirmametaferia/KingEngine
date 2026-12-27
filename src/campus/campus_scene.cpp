@@ -63,14 +63,14 @@ struct Effect
 
 const Effect kEffects[] = {
     { "reflections", "Reflections", &CinematicSettings::reflections },
-    { "ssao", "Occlusion", &CinematicSettings::ambientOcclusion },
-    { "volumetrics", "Volumetric", &CinematicSettings::volumetrics },
-    { "ibl", "Sky light", &CinematicSettings::imageBasedLight },
-    { "bounce", "GI bounce", &CinematicSettings::groundBounce },
+    { "ssao", "Ambient occlusion", &CinematicSettings::ambientOcclusion },
+    { "volumetrics", "Volumetrics", &CinematicSettings::volumetrics },
+    { "ibl", "Sky lighting", &CinematicSettings::imageBasedLight },
+    { "bounce", "Bounce light", &CinematicSettings::groundBounce },
     { "textures", "Textures", &CinematicSettings::detailTextures },
     { "bloom", "Bloom", &CinematicSettings::bloom },
-    { "exposure", "Exposure", &CinematicSettings::autoExposure },
-    { "taa", "Smoothing", &CinematicSettings::antiAliasing },
+    { "exposure", "Auto exposure", &CinematicSettings::autoExposure },
+    { "taa", "Anti-aliasing", &CinematicSettings::antiAliasing },
     { "grass", "Grass", &CinematicSettings::grass },
 };
 
@@ -245,13 +245,13 @@ public:
             SetHours(scene, hours, false);
         }
         ui.Columns(2);
-        if (ui.Button(mPlaying ? "Pause time" : "Play time"))
+        if (ui.Button(mPlaying ? "Pause" : "Play"))
             mPlaying = !mPlaying;
-        if (ui.Button(mFlying ? "Stop flight" : "Fly-through"))
+        if (ui.Button(mFlying ? "Stop" : "Fly-through"))
             ToggleFlight(scene);
         ui.Columns(1);
 
-        ui.Heading("Quality  (Z)");
+        ui.Heading("Quality");
         static const char* const levels[] = { "Low", "Medium", "High" };
         const int level = ui.Choice(levels, 3, static_cast<int>(mSettings.quality));
         if (level >= 0)
@@ -266,7 +266,7 @@ public:
 
     // The engine has no model or scene file format; the one thing it loads at run
     // time is a Radiance picture, used here as the daytime sky and its light.
-    const char* FileKind() const override { return "Radiance sky (.hdr)"; }
+    const char* FileKind() const override { return "Sky (.hdr)"; }
     const char* FileExtension() const override { return "hdr"; }
 
     bool OpenFile(Scene& scene, const std::string& path) override

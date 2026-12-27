@@ -1,5 +1,6 @@
 #include "campus.h"
 #include "geom.h"
+#include "landmarks.h"
 #include "props.h"
 #include "survey_data.h"
 
@@ -739,7 +740,7 @@ void Classical(Builder& b, const Facades& f, const std::vector<Footprint>& all, 
 }
 
 // Everything else: a wall per face with a window per floor and bay.
-void Modern(Builder& b, const std::vector<Footprint>& all, size_t self, const Look& wallLook)
+void Modern(Builder& b, const std::vector<Footprint>& all, size_t self, const Look& wallLook, int style)
 {
     const Footprint& fp = all[self];
     const Outline& o = fp.outline;
@@ -752,15 +753,17 @@ void Modern(Builder& b, const std::vector<Footprint>& all, size_t self, const Lo
         const V3 mid = e.a + e.along * (e.length * 0.5f);
         WallQuad(b.Static(wallLook, mid.x, mid.z), e.a, e.a + e.along * e.length, 0.0f, fp.height, e.out);
         EdgeBox(b.Static(kTrim, mid.x, mid.z), e, 0.0f, e.length, -0.2f, 0.12f, fp.height - 0.25f, fp.height + 0.35f);
-        const int n = (int)(e.length / 3.4f);
+        const int n = (int)(e.length / (style == 1 ? 7.0f : style == 2 ? 2.6f : 3.4f));
         const float width = n ? e.length / (float)n : 0.0f;
         for (int k = 0; k < n; ++k)
         {
             if (Covered(all, self, e.a + e.along * (width * ((float)k + 0.5f)) + e.out * 0.7f)) continue;
             for (int f = 0; f < floors; ++f)
             {
-                const float s0 = width * (float)k + width * 0.18f, s1 = width * (float)(k + 1) - width * 0.18f;
-                const float y0 = floor * (float)f + 1.0f, y1 = floor * (float)(f + 1) - 0.55f;
+                // 0 punched windows, 1 ribbon windows, 2 curtain wall.
+                const float margin = style == 0 ? 0.18f : style == 1 ? 0.02f : 0.04f;
+                const float s0 = width * (float)k + width * margin, s1 = width * (float)(k + 1) - width * margin;
+                const float y0 = floor * (float)f + (style == 2 ? 0.25f : 1.0f), y1 = floor * (float)(f + 1) - (style == 2 ? 0.2f : 0.55f);
                 WallQuad(b.Static(pane, mid.x, mid.z), e.a + e.along * s0 + e.out * 0.03f, e.a + e.along * s1 + e.out * 0.03f, y0, y1, e.out);
                 EdgeBox(b.Static(kTrim, mid.x, mid.z), e, s0 - 0.08f, s1 + 0.08f, 0.0f, 0.12f, y0 - 0.14f, y0);
                 EdgeBox(b.Static(kFrame, mid.x, mid.z), e, (s0 + s1) * 0.5f - 0.04f, (s0 + s1) * 0.5f + 0.04f, 0.02f, 0.07f, y0, y1);
@@ -785,6 +788,8 @@ void City(Builder& b)
         for (size_t i = 0, j = o.size() - 1; i < o.size(); j = i++) area += o[j].a * o[i].b - o[i].a * o[j].b;
         if (area < 0) std::reverse(all[0].outline.begin(), all[0].outline.end());
     }
+    std::vector<const char*> refs{ "10" };
+    float lobbyRoof = 22.0f; // Building 7
     float stataX = 0, stataZ = 0;
     int stata = 0;
     for (const survey::Building& s : survey::buildings)
@@ -796,7 +801,31 @@ void City(Builder& b)
             for (const P2& p : o) { stataX += p.a; stataZ += p.b; ++stata; }
             continue;
         }
+        float x0 = 1e9f, x1 = -1e9f, z0 = 1e9f, z1 = -1e9f;
+        for (const P2& p : o) { x0 = min(x0, p.a); x1 = max(x1, p.a); z0 = min(z0, p.b); z1 = max(z1, p.b); }
+        const float cx = (x0 + x1) * 0.5f, cz = (z0 + z1) * 0.5f;
+        if (std::strcmp(s.ref, "W16") == 0)
+        {
+            const Look copper{ M_METAL, { 0.42f, 0.44f, 0.40f }, 0.35f }, pane{ M_GLASS, { 0.1f, 0.13f, 0.17f }, 0.1f };
+            MakeKresge(b.Static(copper, cx, cz), b.Static(pane, cx, cz), b.Static(kFrame, cx, cz), { cx, 0, cz }, 31.0f, s.height);
+            continue;
+        }
+        if (std::strcmp(s.ref, "W15") == 0)
+        {
+            const Look red{ M_BRICK, { 0.34f, 0.12f, 0.07f }, 0.9f };
+            MakeChapel(b.Static(red, cx, cz), b.Static(kBronze, cx, cz), { cx, 0, cz });
+            continue;
+        }
+        if (std::strcmp(s.ref, "54") == 0)
+        {
+            const Look concrete{ M_STONE, { 0.36f, 0.33f, 0.28f }, 0.9f }, pane{ M_GLASS, { 0.1f, 0.13f, 0.17f }, 0.1f }, white{ 22, { 0.72f, 0.72f, 0.70f }, 0.4f };
+            MakeGreenBuilding(b.Static(concrete, cx, cz), b.Static(pane, cx, cz), b.Static(white, cx, cz), b.Static(kBronze, cx, cz), { x0, 0, z0 }, { x1, s.height, z1 });
+            b.Solid(x0, z0, x1, z1, 0, s.height);
+            continue;
+        }
+        if (std::strcmp(s.ref, "7") == 0) lobbyRoof = s.height > 22.5f ? s.height - 0.3f : 20.6f * min(s.height / 21.0f, 1.0f);
         all.push_back({ std::move(o), s.height, s.kind });
+        refs.push_back(s.ref);
     }
 
     const Look brick{ M_BRICK, { 0.30f, 0.11f, 0.07f }, 0.9f }, concrete{ M_STONE, { 0.33f, 0.31f, 0.28f }, 0.9f };
@@ -812,7 +841,12 @@ void City(Builder& b)
         if (fp.kind == 0 && near)
             Classical(b, facades, all, i, i == 0);
         else if (near)
-            Modern(b, all, i, i % 3 ? concrete : brick);
+        {
+            // Ribbon windows on the Student Center and its like, glass on the tall laboratories.
+            const bool ribbons = std::strcmp(refs[i], "W20") == 0 || std::strcmp(refs[i], "9") == 0 || std::strcmp(refs[i], "13") == 0 || i % 7 == 3;
+            const int style = fp.height > 34.0f ? 2 : ribbons ? 1 : 0;
+            Modern(b, all, i, style ? concrete : i % 3 ? concrete : brick, style);
+        }
         else
         {
             const Look& look = *far[i % 3];
@@ -850,6 +884,17 @@ void City(Builder& b)
         }
     }
     if (stata) StataCentre(b, stataX / (float)stata, stataZ / (float)stata);
+
+    const auto column = MakeColumn(b);
+    for (int i = 0; i < 4; ++i)
+    {
+        const V3 p(-126.1f, 4.9f, 70.6f + 5.6f * (float)i);
+        b.Instances(column, kTrim, p, kPi * 0.5f, 1.0f, 0.82f);
+    }
+    b.Static(kTrim, -126, 79).Box({ -127.4f, 17.7f, 68.6f }, { -125.4f, 20.6f, 89.4f }, 63);
+    b.Static(kGranite, -126, 79).Box({ -127.6f, 4.3f, 68.6f }, { -125.4f, 4.9f, 89.4f }, 63);
+    const Look pane{ M_GLASS, { 0.1f, 0.13f, 0.17f }, 0.1f };
+    MakeSmallDome(b.Static(kDome, -108, 79), b.Static(pane, -108, 79), { -108.0f, lobbyRoof, 79.0f }, 10.5f);
 }
 
 // ---------------------------------------------------------------------------
@@ -1205,6 +1250,17 @@ void Planting(Builder& b)
         if (std::fabs(t.x) < 101 && t.z > -174 && t.z < 137) b.Post(t.x, t.z, 0.5f * scale, 0, 4);
     }
 
+    // The Esplanade's trees on the Boston bank.
+    for (float x = -620; x < 620; x += r.R(9.0f, 17.0f))
+    {
+        if (std::fabs(x + 159.5f) < 16 || std::fabs(x - 780) < 16) continue;
+        const int kind = (int)(r.F() * 3.999f);
+        const V3 at(x, 0, -566.0f - r.R(0.0f, 9.0f));
+        const float yaw = r.R(0, 6.28f), scale = r.R(0.8f, 1.15f);
+        b.Instance(wood[kind][0][2], bark, at, yaw, scale, 0, false);
+        b.Instance(leaves[kind][0][2], leaf[kind], at, yaw, scale, 0, false);
+    }
+
     // Clipped hedges with a leafy surface.
     const Look hedge{ M_HEDGE, { 0.50f, 0.50f, 0.50f }, 0.8f };
     auto hedgeRun = [&](float x, float z0, float z1) {
@@ -1284,22 +1340,105 @@ void Furniture(Builder& b)
         MakeRailing(b.Static(kBronze, x + 12.0f, kShore + 0.3f), { x, 0.0f, kShore + 0.3f }, { x + 24.0f, 0.0f, kShore + 0.3f });
 }
 
+// Boston as seen across the river. Bearings follow the map; distances are pulled in to
+// three quarters to stay inside the sky, with heights reduced to match. Massing is approximate.
 void Distance(Builder& b)
 {
     Rng r{ 99u };
-    auto box = [&](const Look& look, float x, float z, float w, float d, float h) {
-        b.Static(look, 0, z).Box({ x - w * 0.5f, 0, z - d * 0.5f }, { x + w * 0.5f, h, z + d * 0.5f }, 63 & ~8);
+    auto box = [&](const Look& look, float x, float z, float w, float d, float h, float y = 0.0f) {
+        b.Static(look, x, z).Box({ x - w * 0.5f, y, z - d * 0.5f }, { x + w * 0.5f, y + h, z + d * 0.5f }, 63 & ~8);
     };
     const Look sky1{ M_SKYLINE, { 0.11f, 0.14f, 0.18f }, 0.5f }, sky2{ M_SKYLINE, { 0.20f, 0.15f, 0.12f }, 0.5f }, sky3{ M_SKYLINE, { 0.24f, 0.23f, 0.22f }, 0.5f };
     const Look* sky[3] = { &sky1, &sky2, &sky3 };
-    // Back Bay across the river, with a few towers. Massing is invented.
-    for (float x = -700; x < 700; x += r.R(11, 24))
+    const Look glass{ M_GLASS, { 0.1f, 0.13f, 0.17f }, 0.08f }, slate{ M_ROOF, { 0.07f, 0.07f, 0.08f }, 0.8f };
+    const Look bricks[3] = { { M_BRICK, { 0.30f, 0.11f, 0.07f }, 0.9f }, { M_BRICK, { 0.24f, 0.13f, 0.09f }, 0.9f }, { M_BRICK, { 0.36f, 0.19f, 0.12f }, 0.9f } };
+
+    // Back Bay's row houses along the far bank.
+    for (float x = -640; x < 640;)
     {
-        const float h = r.F() < 0.08f ? r.R(55, 110) : r.R(9, 34);
-        box(*sky[(int)(r.F() * 2.999f)], x, -585 - r.R(0, 80), r.R(9, 20), r.R(10, 22), h);
+        const float w = r.R(7.0f, 11.0f), h = r.R(12.5f, 19.0f);
+        const Look& wall = bricks[(int)(r.F() * 2.999f)];
+        MakeRowHouse(b.Static(wall, x, -590), b.Static(kTrim, x, -590), b.Static(glass, x, -590), b.Static(slate, x, -590), x, x + w, -590.0f + r.R(-1.0f, 1.0f), h, r);
+        x += w + (r.F() < 0.1f ? 9.0f : 0.0f);
     }
-    box(sky1, 118, -720, 24, 16, 200);
-    box(sky3, -165, -760, 30, 30, 160);
+    // Blocks behind them, stepped and capped so no two read the same.
+    auto block = [&](float x, float z, float w, float d, float h) {
+        const Look& look = *sky[(int)(r.F() * 2.999f)];
+        box(look, x, z, w, d, h);
+        const float kind = r.F();
+        if (kind < 0.35f)
+            box(look, x, z, w * 0.6f, d * 0.6f, h * 0.22f, h);
+        else if (kind < 0.55f)
+            box(look, x + w * 0.2f, z, w * 0.3f, d * 0.5f, r.R(3, 6), h);
+        else if (kind < 0.7f)
+            b.Static(slate, x, z).Lathe({ x, h, z }, { { w * 0.4f, 0.0f }, { 0.0f, w * 0.45f } }, 4);
+    };
+    for (float x = -760; x < 760; x += r.R(13, 26)) block(x, -650 - r.R(0, 110), r.R(11, 22), r.R(12, 22), r.F() < 0.1f ? r.R(45, 80) : r.R(14, 34));
+    for (int i = 0; i < 70; ++i) block(r.R(200, 620), -r.R(800, 1150), r.R(18, 34), r.R(18, 34), r.R(30, 100));
+    for (int i = 0; i < 40; ++i) block(r.R(780, 1100), -r.R(380, 700), r.R(18, 32), r.R(18, 32), r.R(28, 105));
+
+    // Prudential Tower: square shaft, close set piers, a plant storey and a mast.
+    box(sky3, 112, -1130, 42, 42, 168);
+    for (int i = 0; i <= 8; ++i)
+    {
+        const float t = -21.0f + 5.25f * (float)i;
+        box(sky2, 112 + t, -1108.6f, 1.0f, 1.2f, 166);
+        box(sky2, 90.6f, -1130 + t, 1.2f, 1.0f, 166);
+        box(sky2, 133.4f, -1130 + t, 1.2f, 1.0f, 166);
+    }
+    box(sky1, 112, -1130, 45, 45, 7, 168);
+    box(sky2, 112, -1130, 24, 24, 9, 175);
+    b.Static(kFrame, 112, -1130).Tube({ { 112, 184, -1130 }, { 112, 214, -1130 } }, { 1.1f, 0.25f }, 8);
+    // The glass slab at 200 Clarendon: a parallelogram in plan.
+    {
+        MeshData& g = b.Static(glass, 614, -1155);
+        const V3 p[4] = { { 582, 0, -1150 }, { 634, 0, -1138 }, { 646, 0, -1162 }, { 594, 0, -1174 } };
+        for (int i = 0; i < 4; ++i)
+        {
+            const V3 a = p[i], c2 = p[(i + 1) % 4], up(0, 182, 0);
+            V3 n = normalize(cross(c2 - a, V3(0, 1, 0)));
+            if (dot(n, (a + c2) * 0.5f - V3(614, 0, -1156)) < 0) n = n * -1.0f;
+            g.Quad(a, c2, c2 + up, a + up, n);
+        }
+        g.Quad(p[0] + V3(0, 182, 0), p[1] + V3(0, 182, 0), p[2] + V3(0, 182, 0), p[3] + V3(0, 182, 0), { 0, 1, 0 });
+    }
+    // 111 Huntington, with its open crown.
+    box(sky1, 40, -1070, 30, 30, 122);
+    for (int i = 0; i < 8; ++i)
+    {
+        const float a = 6.2831853f * (float)i / 8.0f;
+        b.Static(kFrame, 40, -1070).Tube({ { 40 + 15 * std::cos(a), 122, -1070 + 15 * std::sin(a) }, { 40 + 11 * std::cos(a), 136, -1070 + 11 * std::sin(a) }, { 40, 143, -1070 } }, { 0.8f, 0.6f, 0.4f }, 5);
+    }
+    // The State House and its gilded dome on Beacon Hill.
+    {
+        const Look gold{ M_METAL, { 0.85f, 0.62f, 0.18f }, 0.25f };
+        box(bricks[0], 900, -590, 76, 26, 24);
+        box(kStone, 900, -576, 26, 6, 30);
+        MeshData& d = b.Static(kStone, 900, -590);
+        d.Lathe({ 900, 24, -590 }, { { 13.0f, 0.0f }, { 13.0f, 10.0f }, { 14.0f, 11.0f } }, 24);
+        std::vector<P2> cap;
+        for (int i = 0; i <= 10; ++i)
+        {
+            const float a = 1.5708f * (float)i / 10.0f;
+            cap.push_back({ 12.5f * std::cos(a), 11.0f + 12.0f * std::sin(a) });
+        }
+        b.Static(gold, 900, -590).SmoothLathe({ 900, 24, -590 }, cap, 32);
+        b.Static(gold, 900, -590).Lathe({ 900, 47, -590 }, { { 2.2f, 0.0f }, { 2.2f, 4.0f }, { 0.0f, 8.0f } }, 8);
+    }
+    // The red triangle sign above Kenmore Square.
+    {
+        const Look white{ 22, { 0.75f, 0.74f, 0.72f }, 0.5f }, red{ 22, { 0.62f, 0.03f, 0.02f }, 0.5f };
+        box(sky2, -610, -745, 40, 24, 30);
+        box(white, -610, -733, 20, 1.0f, 20, 30);
+        MeshData& m = b.Static(red, -610, -732);
+        const uint32_t k = m.Vert({ -618, 34, -732.3f }, { 0, 0, 1 });
+        m.Vert({ -602, 34, -732.3f }, { 0, 0, 1 });
+        m.Vert({ -610, 48, -732.3f }, { 0, 0, 1 });
+        m.Tri(k, k + 1, k + 2);
+    }
+    // The two bridges: Massachusetts Avenue and, upstream of Beacon Hill, the Longfellow.
+    MakeBridge(b.Static(kPaver, -160, -380), b.Static(kGranite, -160, -380), b.Static(kBronze, -160, -380), -159.5f, -560.0f, -178.0f, 21.0f, false);
+    MakeBridge(b.Static(kPaver, 780, -380), b.Static(kGranite, 780, -380), b.Static(kBronze, 780, -380), 780.0f, -560.0f, -178.0f, 18.0f, true);
 }
 
 void StataCentre(Builder& b, float cx, float cz)

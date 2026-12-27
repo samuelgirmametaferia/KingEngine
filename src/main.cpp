@@ -798,7 +798,7 @@ static int RunApp(const king::demo::AppOptions& options, HINSTANCE hInstance, in
                 std::snprintf(line, sizeof(line), "%ux%u", device.BackBufferWidth(), device.BackBufferHeight());
             overlay.Text(line);
 
-            overlay.Heading("Scenes  (1-9, 0)");
+            overlay.Heading("Scenes");
             const char* labels[king::demo::kShotCount];
             for (int i = 0; i < king::demo::kShotCount; ++i)
                 labels[i] = king::demo::kShots[i].label;
@@ -834,11 +834,13 @@ static int RunApp(const king::demo::AppOptions& options, HINSTANCE hInstance, in
             }
 #endif
             overlay.Heading("Controls");
-            overlay.Text("WASD move, Shift run");
-            overlay.Text("Space jump");
-            overlay.Text("Click look, Esc free");
-            overlay.Text("Arrows turn");
-            overlay.Text("H hide this panel");
+            overlay.Text("WASD: Move");
+            overlay.Text("Shift: Run");
+            overlay.Text("Space: Jump");
+            overlay.Text("Click: Look");
+            overlay.Text("Esc: Release mouse");
+            overlay.Text("1-9, 0: Scenes");
+            overlay.Text("H: Hide panel");
             overlay.End();
         }
         else

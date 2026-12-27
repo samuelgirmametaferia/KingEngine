@@ -201,7 +201,7 @@ void Overlay::Begin(const Pointer& pointer, uint32_t width, uint32_t height)
     mScreenHeight = (float)std::max(height, 1u);
     mX = 8.0f * mScale;
     mY = 8.0f * mScale;
-    mWidth = 176.0f * mScale;
+    mWidth = 190.0f * mScale;
     mColumns = 1;
     mColumn = 0;
     mWidget = 0;
