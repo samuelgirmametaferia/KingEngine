@@ -12,7 +12,7 @@ constexpr int kTreeKinds = 4; // plane, oak, linden, birch
 
 struct TreeMesh
 {
-    MeshData wood, leaves;
+    MeshData wood, leaves, tips; // tips: the lighter outer growth
 };
 
 TreeMesh MakeTree(int kind, uint32_t seed, int level, bool low);

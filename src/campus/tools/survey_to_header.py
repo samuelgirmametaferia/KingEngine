@@ -89,7 +89,7 @@ for e in elements:
         outline = tidy(points)
         if len(outline) >= 3:
             buildings.append((kind, ref, min(max(height, 4.0), 140.0), outline))
-    elif tags.get("landuse") == "grass" or tags.get("leisure") in ("garden", "park"):
+    elif tags.get("landuse") == "grass" or tags.get("leisure") in ("garden", "park") and tags.get("surface") != "paved":
         outline = tidy(points)
         if len(outline) >= 3:
             grass.append(outline)
