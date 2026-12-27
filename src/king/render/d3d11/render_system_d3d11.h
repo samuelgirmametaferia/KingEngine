@@ -374,6 +374,15 @@ private:
     std::vector<InstanceData> mShadowInstancesScratch;
     std::vector<ShadowsD3D11::DrawBatch> mShadowDrawBatchesPerCascade[3];
 
+    // What each shadow map was last drawn from, to leave unchanged ones alone.
+    struct ShadowDrawn
+    {
+        uint64_t view = 0;    // light matrix and the map itself
+        uint64_t casters = 0; // meshes and where they stand
+    };
+    ShadowDrawn mShadowDrawn[3];
+    uint32_t mShadowFrame = 0;
+
         // Point shadow scratch (single cubemap)
         std::vector<const SnapshotItem*> mPointShadowCasterPtrs;
         std::vector<InstanceData> mPointShadowInstancesScratch;

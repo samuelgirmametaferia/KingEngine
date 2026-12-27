@@ -2102,6 +2102,48 @@ void RenderSystemD3D11::RenderGeometryPass(
         }
 
         bool anyBatches = false;
+
+        // Most of the scene stands still, so a map drawn from the same matrix and the
+        // same casters is still right. When only something moving has changed, the
+        // wider cascades catch up every second or fourth frame, where it cannot be seen.
+        uint32_t keep = 0;
+        if (settings.cinematic)
+        {
+            auto mix = [](uint64_t h, const void* data, size_t size)
+            {
+                const unsigned char* b = static_cast<const unsigned char*>(data);
+                for (size_t i = 0; i + 4 <= size; i += 4)
+                {
+                    uint32_t word;
+                    std::memcpy(&word, b + i, 4);
+                    h = (h ^ word) * 1099511628211ull;
+                }
+                return h;
+            };
+            ++mShadowFrame;
+            ID3D11ShaderResourceView* map = mShadows->ShadowSRV();
+            for (uint32_t c = 0; c < cascades; ++c)
+            {
+                ShadowDrawn now;
+                now.view = mix(mix(14695981039346656037ull, &cascadeViewProj[c], sizeof(Mat4x4)), &map, sizeof(map));
+                now.view = mix(now.view, &settings.shadowMapSize, sizeof(settings.shadowMapSize));
+                now.casters = 14695981039346656037ull;
+                for (const SnapshotItem* item : mShadowCasterPtrs[c])
+                {
+                    now.casters = mix(now.casters, &item->mesh, sizeof(item->mesh));
+                    now.casters = mix(now.casters, &item->transform, sizeof(item->transform));
+                }
+                const bool due = now.view != mShadowDrawn[c].view ||
+                                 (now.casters != mShadowDrawn[c].casters && mShadowFrame % (1u << c) == 0);
+                if (due)
+                    mShadowDrawn[c] = now;
+                else
+                    keep |= 1u << c;
+            }
+        }
+        for (uint32_t c = 0; c < cascades; ++c)
+            if ((keep & (1u << c)) != 0)
+                mShadowDrawBatchesPerCascade[c].clear();
         for (uint32_t c = 0; c < cascades; ++c)
             anyBatches = anyBatches || !mShadowDrawBatchesPerCascade[c].empty();
 
@@ -2123,11 +2165,12 @@ void RenderSystemD3D11::RenderGeometryPass(
                         (uint32_t)sizeof(InstanceData),
                         cascadeViewProj,
                         lightCB.cascadeCount,
-                        settings.debugShadowReadbackOnce);
+                        settings.debugShadowReadbackOnce,
+                        keep);
                 }
             }
         }
-        else
+        else if (keep == 0)
         {
             static bool sPrintedShadowEmpty = false;
             if (!sPrintedShadowEmpty)
