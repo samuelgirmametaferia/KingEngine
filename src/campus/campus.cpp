@@ -1,7 +1,9 @@
 #include "campus.h"
 #include "geom.h"
+#include "props.h"
 #include "survey_data.h"
 
+#include <array>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -17,18 +19,6 @@ using namespace shading;
 
 constexpr float kPi = 3.14159265f;
 
-struct Rng
-{
-    uint32_t s;
-    float F() // [0,1)
-    {
-        s ^= s << 13;
-        s ^= s >> 17;
-        s ^= s << 5;
-        return (float)(s >> 8) * (1.0f / 16777216.0f);
-    }
-    float R(float a, float b) { return a + (b - a) * F(); }
-};
 
 // Surface look: material id plus a tint. Every unique (mesh, look) pair is one draw.
 struct Look
@@ -57,10 +47,13 @@ public:
     bool high;
     std::map<std::tuple<int, int, int>, std::pair<MeshData, Look>> merged; // (look, cell)
 
-    // Static geometry is merged per material and per 48 m cell so culling still works.
+    // Static geometry is merged per material and per cell: 110 m around the court so that culling
+    // still works, one coarse cell per quadrant beyond it, where draw calls matter more.
     MeshData& Static(const Look& look, float x, float z)
     {
-        const int cell = (int)std::floor(x / 48.0f + 0.5f) * 1000 + (int)std::floor(z / 48.0f);
+        const bool near = std::fabs(x) < 165.0f && z > -125.0f && z < 205.0f;
+        const int cell = near ? (int)std::floor(x / 110.0f + 0.5f) * 1000 + (int)std::floor((z + 15.0f) / 110.0f)
+                              : 100000 + (x < 0 ? 0 : 1) * 1000 + (z < 40.0f ? 0 : 1);
         const int key = look.id * 1000000 + (int)(look.tint.x * 255) * 1000 + (int)(look.tint.z * 255);
         auto& slot = merged[{ key, cell, 0 }];
         slot.second = look;
@@ -269,7 +262,7 @@ BayMeshes MakeBay(Builder& b)
 
     // Upper storeys: one tall recessed window bay with two spandrels.
     WallWithHole(stone, -w, w, 5.1f, 17.2f, -1.28f, 1.28f, 5.9f, 16.3f, 0.0f, 0.55f);
-    Moulding(trim, -1.45f, 1.45f, { { 0.0f, 16.3f }, { 0.12f, 16.34f }, { 0.12f, 16.52f }, { 0.20f, 16.60f }, { 0.0f, 16.66f } });
+    trim.Sweep({ { -1.45f, 0.1f }, { -1.45f, 0.0f }, { 1.45f, 0.0f }, { 1.45f, 0.1f } }, { { 0.0f, 16.3f }, { 0.12f, 16.34f }, { 0.12f, 16.52f }, { 0.20f, 16.60f }, { 0.0f, 16.66f } }, false);
     trim.Box({ -1.45f, 5.72f, -0.18f }, { 1.45f, 5.9f, 0.0f });
     glass.Quad({ -1.28f, 5.9f, 0.53f }, { 1.28f, 5.9f, 0.53f }, { 1.28f, 16.3f, 0.53f }, { -1.28f, 16.3f, 0.53f }, { 0, 0, -1 });
     const float floors[4] = { 5.9f, 9.25f, 12.75f, 16.3f };
@@ -397,10 +390,10 @@ std::vector<Entity> MakeColumn(Builder& b)
             const float z = (float)face * 0.86f;
             // Disc behind the spiral.
             const uint32_t c = m.Vert({ cx, cy, z }, { 0, 0, (float)face });
-            for (int i = 0; i <= 24; ++i)
+            for (int i = 0; i <= 20; ++i) // the same ring as the bolster's end
             {
-                const float t = 6.2831853f * (float)i / 24.0f;
-                m.Vert({ cx + 0.55f * std::cos(t), cy + 0.55f * std::sin(t), z }, { 0, 0, (float)face });
+                const float t = 6.2831853f * (float)i / 20.0f;
+                m.Vert({ cx + 0.52f * std::cos(t), cy + 0.52f * std::sin(t), z }, { 0, 0, (float)face });
                 if (i) m.Tri(c, c + i, c + i + 1);
             }
             // Raised spiral fillet, winding outward from the eye.
@@ -491,7 +484,7 @@ void Stroke(MeshData& m, const std::vector<V3>& line, float half, float depth)
 // Sets text centred on centreX with its baseline at y, `span` metres wide.
 void Lettering(MeshData& m, const char* text, float centreX, float y, float z, float height, float span, float depth)
 {
-    const float half = height * 0.072f, gap = 0.30f, space = 0.52f; // in cap heights
+    const float half = height * 0.052f, gap = 0.48f, space = 0.95f; // in cap heights
     float total = -gap;
     for (const char* p = text; *p; ++p)
     {
@@ -923,7 +916,7 @@ void BuildingTen(Builder& b)
         const float x = -21.85f + 0.406f * (float)i;
         b.Static(kTrim, x, front).Box({ x, y + 3.22f, front - 0.72f }, { x + 0.22f, y + 3.55f, front - 0.34f }, 1 | 2 | 8 | 32);
     }
-    Lettering(b.Static(kLetter, 0, front), "MASSACHVSETTS INSTITVTE OF TECHNOLOGY", 0.0f, y + 1.47f, front - 0.04f - 0.09f, 1.30f, 40.5f, 0.09f);
+    Lettering(b.Static(kLetter, 0, front), "MASSACHVSETTS INSTITVTE OF TECHNOLOGY", 0.0f, y + 1.53f, front - 0.04f - 0.09f, 1.15f, 42.4f, 0.09f);
 
     // Stepped attic. Heights of the drum and rings below are the surveyed ones.
     Block(b, -23.0f, 23.0f, 68.6f, 118.2f, 21.0f, 27.2f, 0.75f);
@@ -1009,7 +1002,8 @@ void BuildingTen(Builder& b)
         g.Box({ x0, 0, 57.2f }, { x1, base + 0.35f, 67.2f }, 63 & ~8);
         g.Box({ x0 - 0.15f, base + 0.35f, 57.05f }, { x1 + 0.15f, base + 0.6f, 67.25f });
         b.Solid(x0 - 0.15f, 57.05f, x1 + 0.15f, 67.25f, 0, base + 1.4f);
-        b.Static(kBronze, cx, 59).Lathe({ cx, base + 0.6f, 59.0f }, { { 0.55f, 0 }, { 0.55f, 0.15f }, { 0.22f, 0.32f }, { 0.4f, 0.65f }, { 0.7f, 1.05f }, { 0.74f, 1.12f }, { 0.58f, 1.16f }, { 0.0f, 1.08f } }, 40);
+        MakeUrn(b.Static(kGranite, cx, 59), { cx, base + 0.6f, 59.0f });
+        MakeUrn(b.Static(kGranite, cx, 66), { cx, base + 0.6f, 65.6f });
     }
 }
 
@@ -1149,84 +1143,66 @@ void Ground(Builder& b)
 }
 
 // ---------------------------------------------------------------------------
-struct TreeVariant
+// Registers an object whose mesh is swapped with distance.
+void Detailed(Builder& b, const std::array<Entity, kLodLevels>& meshes, const Look& look, V3 pos, float yaw, float scale, int level,
+              float near, float far, bool shadows = true)
 {
-    std::vector<Entity> wood, leaves;
-};
+    const Entity e = b.Instance(meshes[level], look, pos, yaw, scale, 0, shadows);
+    b.campus.lods.push_back({ e, { meshes[0], meshes[1], meshes[2] }, pos.x, pos.z, near, far, (uint8_t)level });
+}
 
-TreeVariant MakeTree(Builder& b, uint32_t seed, bool detailed)
+// One mesh per level; each prop stays well inside the 16 bit index range.
+std::array<Entity, kLodLevels> Levels(Builder& b, const MeshData (&data)[kLodLevels])
 {
-    Rng r{ seed };
-    MeshData wood, leaves;
-    const float trunkH = r.R(3.2f, 3.9f);
-    wood.Tube({ { 0, -0.1f, 0 }, { 0, 0.25f, 0 }, { 0, 0.8f, 0 }, { r.R(-.08f, .08f), trunkH * 0.65f, r.R(-.08f, .08f) }, { 0, trunkH, 0 }, { r.R(-.2f, .2f), trunkH + 2.6f, r.R(-.2f, .2f) } },
-              { 0.52f, 0.36f, 0.29f, 0.25f, 0.23f, 0.09f }, 12);
-    std::vector<V3> clusters;
-    const int limbs = 7;
-    for (int i = 0; i < limbs; ++i)
-    {
-        const float a = 6.2831853f * ((float)i + r.R(-0.3f, 0.3f)) / (float)limbs;
-        const V3 dir(std::cos(a), 0, std::sin(a));
-        const float y0 = trunkH - 0.5f + 1.6f * r.F(), reach = r.R(2.4f, 3.7f), rise = r.R(1.6f, 3.9f);
-        const V3 p0(0, y0, 0), p1 = dir * (reach * 0.45f) + V3(0, y0 + rise * 0.55f, 0), p2 = dir * reach + V3(0, y0 + rise, 0);
-        wood.Tube({ p0, p1, p2 }, { 0.15f, 0.09f, 0.035f }, 7);
-        clusters.push_back(p2);
-        clusters.push_back((p1 + p2) * 0.5f + V3(0, 0.5f, 0));
-        for (int k = 0; k < 2; ++k)
-        {
-            const float a2 = a + r.R(-1.1f, 1.1f);
-            const V3 q = p1 + V3(std::cos(a2), r.R(0.3f, 1.0f), std::sin(a2)) * r.R(0.9f, 1.8f);
-            wood.Tube({ p1, q }, { 0.06f, 0.02f }, 5);
-            clusters.push_back(q);
-        }
-    }
-    const V3 centre(0, trunkH + 3.4f, 0);
-    const int extra = 30;
-    for (int i = 0; i < extra; ++i)
-    {
-        const float u = r.R(-0.85f, 1.0f), a = r.R(0, 6.2831853f), s = std::sqrt(max(0.0f, 1.0f - u * u)), rad = r.R(0.55f, 0.98f);
-        clusters.push_back(centre + V3(std::cos(a) * s * 3.9f, u * 3.3f, std::sin(a) * s * 3.9f) * rad);
-    }
-    const int leavesPer = detailed ? 88 : 24;
-    const float size = detailed ? 0.92f : 1.75f;
-    for (const V3& c : clusters)
-    {
-        const float cr = r.R(0.75f, 1.15f);
-        for (int i = 0; i < leavesPer; ++i)
-        {
-            V3 o;
-            do o = V3(r.R(-1, 1), r.R(-1, 1), r.R(-1, 1));
-            while (dot(o, o) > 1.0f);
-            const V3 p = c + V3(o.x, o.y * 0.7f, o.z) * cr;
-            // Shade with the canopy's shape, not the leaf card's, for soft volume.
-            const V3 n = normalize(normalize(p - centre) * 0.8f + o * 0.5f + V3(0, 0.25f, 0));
-            const V3 along = normalize(V3(r.R(-1, 1), r.R(-0.7f, 0.5f), r.R(-1, 1)));
-            const V3 across = normalize(cross(along, V3(r.R(-0.5f, 0.5f), 1.0f, r.R(-0.5f, 0.5f))));
-            leaves.Leaf(p, along * (0.19f * size * r.R(0.8f, 1.25f)), across * (0.105f * size), n);
-        }
-    }
-    return { b.UploadInstanced(wood), b.UploadInstanced(leaves) };
+    std::array<Entity, kLodLevels> out{};
+    for (int i = 0; i < kLodLevels; ++i) out[i] = b.UploadInstanced(data[i]).front();
+    return out;
+}
+
+// How detailed something starts out, before the first Update: by distance from the court.
+int StartLevel(float x, float z, float near, float far)
+{
+    const float dx = max(std::fabs(x) - 30.0f, 0.0f), dz = max(max(-45.0f - z, z - 45.0f), 0.0f);
+    const float d = std::sqrt(dx * dx + dz * dz);
+    return d < near * 0.35f ? 0 : d < far * 0.8f ? 1 : 2;
 }
 
 void Planting(Builder& b)
 {
     const Look bark{ M_BARK, { 0.12f, 0.09f, 0.07f }, 0.95f };
-    const Look leafA{ M_LEAF, { 0.50f, 0.50f, 0.50f }, 0.6f };
-    const Look leafB{ M_LEAF, { 0.62f, 0.54f, 0.42f }, 0.6f };
-    const Look leafC{ M_LEAF, { 0.40f, 0.48f, 0.56f }, 0.6f };
-    const Look leaf[3] = { leafA, leafB, leafC };
-    const TreeVariant trees[3] = { MakeTree(b, 0x1234567u, b.high), MakeTree(b, 0x89abcdfu, b.high), MakeTree(b, 0x5f3759dfu, b.high) };
-    const TreeVariant farTree = MakeTree(b, 0x2468aceu, false);
+    const Look birchBark{ M_BARK, { 0.34f, 0.31f, 0.27f }, 0.9f };
+    const Look leaf[kTreeKinds] = { { M_LEAF, { 0.52f, 0.52f, 0.50f }, 0.6f }, { M_LEAF, { 0.42f, 0.46f, 0.50f }, 0.6f },
+                                    { M_LEAF, { 0.62f, 0.56f, 0.42f }, 0.6f }, { M_LEAF, { 0.66f, 0.62f, 0.46f }, 0.6f } };
+    constexpr int kSeeds = 2;
+    std::array<Entity, kLodLevels> wood[kTreeKinds][kSeeds], leaves[kTreeKinds][kSeeds];
+    for (int k = 0; k < kTreeKinds; ++k)
+        for (int v = 0; v < kSeeds; ++v)
+        {
+            MeshData w[kLodLevels], l[kLodLevels];
+            for (int level = 0; level < kLodLevels; ++level)
+            {
+                TreeMesh t = MakeTree(k, 41u + (uint32_t)(k * 7 + v), level, !b.high);
+                w[level] = std::move(t.wood);
+                l[level] = std::move(t.leaves);
+            }
+            wood[k][v] = Levels(b, w);
+            leaves[k][v] = Levels(b, l);
+        }
     Rng r{ 77u };
     for (const survey::Point& t : survey::trees)
     {
         if (std::fabs(t.x) > 230 || t.z < -185 || t.z > 260) continue;
-        const bool near = std::fabs(t.x) < 45 && t.z > -80 && t.z < 70;
-        const TreeVariant& tree = near ? trees[(int)(r.F() * 2.999f)] : farTree;
+        // The court's rows are planes; elsewhere the kinds mix, with birches near the river.
+        const bool court = std::fabs(t.x) < 45 && t.z > -35 && t.z < 70;
+        const int pick = (int)(r.F() * 3.999f);
+        const int kind = court ? (pick == 3 ? 2 : 0) : (t.z < -110 ? (pick % 2 ? 3 : 1) : pick);
+        const int v = (int)(r.F() * 1.999f);
         const float yaw = r.R(0, 6.28f), scale = r.R(0.82f, 1.05f);
-        b.Instances(tree.wood, bark, { t.x, 0, t.z }, yaw, scale);
-        b.Instances(tree.leaves, leaf[(int)(r.F() * 2.999f)], { t.x, 0, t.z }, yaw, scale);
-        if (std::fabs(t.x) < 101 && t.z > -174 && t.z < 137) b.Post(t.x, t.z, 0.45f * scale, 0, 4);
+        const int level = StartLevel(t.x, t.z, 32.0f, 85.0f);
+        const V3 p(t.x, 0, t.z);
+        Detailed(b, wood[kind][v], kind == 3 ? birchBark : bark, p, yaw, scale, level, 32.0f, 85.0f);
+        Detailed(b, leaves[kind][v], leaf[kind], p, yaw, scale, level, 32.0f, 85.0f);
+        if (std::fabs(t.x) < 101 && t.z > -174 && t.z < 137) b.Post(t.x, t.z, 0.5f * scale, 0, 4);
     }
 
     // Grass blades on the lawns a walker sees up close.
@@ -1297,20 +1273,23 @@ void Furniture(Builder& b)
 {
     const Look globe{ M_LAMP, { 0.55f, 0.52f, 0.45f }, 0.2f };
     const Look wood{ M_WOOD, { 0.22f, 0.11f, 0.05f }, 0.5f };
-    MeshData post, lamp;
-    post.Lathe({ 0, 0, 0 }, { { 0.26f, 0 }, { 0.24f, 0.18f }, { 0.14f, 0.34f }, { 0.11f, 0.8f }, { 0.075f, 0.95f }, { 0.055f, 3.3f }, { 0.11f, 3.38f }, { 0.07f, 3.45f }, { 0.2f, 3.52f } }, 16);
-    post.Lathe({ 0, 0, 0 }, { { 0.2f, 3.98f }, { 0.28f, 4.02f }, { 0.12f, 4.16f }, { 0.04f, 4.22f }, { 0.05f, 4.3f }, { 0.0f, 4.38f } }, 16);
-    for (int i = 0; i < 4; ++i)
+    std::array<Entity, kLodLevels> post, lantern, seat, frame;
     {
-        const float a = kPi * 0.25f + kPi * 0.5f * (float)i;
-        const V3 d(std::cos(a) * 0.23f, 0, std::sin(a) * 0.23f);
-        post.Tube({ V3(d.x * 0.85f, 3.5f, d.z * 0.85f), V3(d.x * 1.05f, 3.75f, d.z * 1.05f), V3(d.x * 0.85f, 4.0f, d.z * 0.85f) }, { 0.014f, 0.014f, 0.014f }, 4);
+        MeshData iron[kLodLevels], glass[kLodLevels], slats[kLodLevels], ends[kLodLevels];
+        for (int level = 0; level < kLodLevels; ++level)
+        {
+            MakeLamp(iron[level], glass[level], level);
+            MakeBench(slats[level], ends[level], level);
+        }
+        post = Levels(b, iron);
+        lantern = Levels(b, glass);
+        seat = Levels(b, slats);
+        frame = Levels(b, ends);
     }
-    lamp.Lathe({ 0, 0, 0 }, { { 0.13f, 3.52f }, { 0.2f, 3.66f }, { 0.21f, 3.8f }, { 0.17f, 3.95f }, { 0.12f, 3.99f } }, 16);
-    const auto pm = b.UploadInstanced(post), lm = b.UploadInstanced(lamp);
     auto addLamp = [&](float x, float z) {
-        b.Instances(pm, kBronze, { x, 0, z });
-        b.Instances(lm, globe, { x, 0, z }, 0, 1, 0, false);
+        const int level = StartLevel(x, z, 20.0f, 70.0f);
+        Detailed(b, post, kBronze, { x, 0, z }, 0, 1, level, 20.0f, 70.0f);
+        Detailed(b, lantern, globe, { x, 0, z }, 0, 1, level, 20.0f, 70.0f, false);
         b.Post(x, z, 0.28f, 0, 4);
         b.campus.lights.push_back({ { x, LAMP_Y, z }, { 1.0f, 0.66f, 0.34f }, 7.0f, 14.0f });
     };
@@ -1326,33 +1305,23 @@ void Furniture(Builder& b)
     for (const survey::Point& p : survey::lamps)
         if (std::fabs(p.x) < 180 && p.z > -185 && p.z < 230) addLamp(p.x, p.z);
 
-    // Benches facing the pool.
-    MeshData seat, legs;
-    for (int i = 0; i < 3; ++i) seat.Box({ -1.1f, 0.44f, -0.24f + 0.17f * (float)i }, { 1.1f, 0.49f, -0.10f + 0.17f * (float)i });
-    for (int i = 0; i < 3; ++i) seat.Box({ -1.1f, 0.60f + 0.14f * (float)i, 0.30f + 0.025f * (float)i }, { 1.1f, 0.71f + 0.14f * (float)i, 0.34f + 0.025f * (float)i });
-    for (float x : { -0.95f, 0.0f, 0.95f })
-    {
-        legs.Tube({ { x, 0, -0.2f }, { x, 0.44f, -0.18f } }, { 0.035f, 0.035f }, 6);
-        legs.Tube({ { x, 0, 0.36f }, { x, 0.44f, 0.27f }, { x, 1.0f, 0.40f } }, { 0.035f, 0.035f, 0.03f }, 6);
-        legs.Tube({ { x, 0.42f, -0.24f }, { x, 0.42f, 0.28f } }, { 0.025f, 0.025f }, 6);
-    }
-    const auto sm = b.UploadInstanced(seat), lg = b.UploadInstanced(legs);
+    auto addBench = [&](float x, float z, float yaw) {
+        const int level = StartLevel(x, z, 18.0f, 55.0f);
+        Detailed(b, seat, wood, { x, 0, z }, yaw, 1, level, 18.0f, 55.0f);
+        Detailed(b, frame, kBronze, { x, 0, z }, yaw, 1, level, 18.0f, 55.0f);
+        const bool turned = std::fabs(std::sin(yaw)) > 0.7f;
+        b.Solid(x - (turned ? 0.45f : 0.98f), z - (turned ? 0.98f : 0.45f), x + (turned ? 0.45f : 0.98f), z + (turned ? 0.98f : 0.45f), 0, 1.4f);
+    };
+    // Benches facing the pool (artistic licence), then the surveyed ones.
     for (int s = -1; s <= 1; s += 2)
         for (int i = 0; i < 4; ++i)
-        {
-            const float x = (float)s * 11.2f, z = -34.0f + 15.0f * (float)i;
-            const float yaw = s < 0 ? -kPi * 0.5f : kPi * 0.5f; // open side faces the pool
-            b.Instances(sm, wood, { x, 0, z }, yaw);
-            b.Instances(lg, kBronze, { x, 0, z }, yaw);
-            b.Solid(x - 0.45f, z - 1.15f, x + 0.45f, z + 1.15f, 0, 1.4f);
-        }
+            addBench((float)s * 11.2f, -34.0f + 15.0f * (float)i, s < 0 ? -kPi * 0.5f : kPi * 0.5f);
     for (const survey::Point& p : survey::benches)
-    {
-        if (std::fabs(p.x) > 180 || p.z < -185 || p.z > 230) continue;
-        b.Instances(sm, wood, { p.x, 0, p.z }, 0.0f);
-        b.Instances(lg, kBronze, { p.x, 0, p.z }, 0.0f);
-        b.Solid(p.x - 1.15f, p.z - 0.45f, p.x + 1.15f, p.z + 0.45f, 0, 1.4f);
-    }
+        if (std::fabs(p.x) < 180 && p.z > -185 && p.z < 230) addBench(p.x, p.z, 0.0f);
+
+    // Railing along the river wall.
+    for (float x = -180; x < 180; x += 24.0f)
+        MakeRailing(b.Static(kBronze, x + 12.0f, kShore + 0.3f), { x, 0.0f, kShore + 0.3f }, { x + 24.0f, 0.0f, kShore + 0.3f });
 }
 
 void Distance(Builder& b)
@@ -1624,6 +1593,24 @@ bool Campus::Move(Float3& position, Float3 velocity, float dt)
     }
     position.y = feet + eye;
     return grounded;
+}
+
+void Campus::Update(Scene& scene, const Float3& camera)
+{
+    for (LodItem& item : lods)
+    {
+        const float dx = item.x - camera.x, dz = item.z - camera.z;
+        const float d = std::sqrt(dx * dx + dz * dz + camera.y * camera.y * 0.25f);
+        // A margin either side of each boundary keeps an object from flickering between two meshes.
+        int level = item.level;
+        if (level == 0 && d > item.nearDistance * 1.1f) level = 1;
+        if (level == 1 && d > item.farDistance * 1.1f) level = 2;
+        if (level == 2 && d < item.farDistance * 0.9f) level = 1;
+        if (level == 1 && d < item.nearDistance * 0.9f) level = 0;
+        if (level == item.level) continue;
+        item.level = (uint8_t)level;
+        if (MeshRenderer* r = scene.reg.renderers.TryGet(item.entity)) r->mesh = item.mesh[level];
+    }
 }
 
 CameraKey Campus::SampleCamera(float seconds) const

@@ -130,6 +130,18 @@ struct Campus
     bool jumpRequested = false;
     void RequestJump() { jumpRequested = true; } // call on the jump key; used by the next Move
 
+    // Call once a frame with the camera position, walking or flying: swaps levels of detail.
+    void Update(Scene& scene, const Float3& camera);
+
+    struct LodItem
+    {
+        Entity entity;
+        Entity mesh[3];
+        float x, z, nearDistance, farDistance;
+        uint8_t level;
+    };
+    std::vector<LodItem> lods;
+
     CameraKey SampleCamera(float seconds) const;
     float FlythroughSeconds() const { return flythrough.empty() ? 0.0f : flythrough.back().time; }
 
