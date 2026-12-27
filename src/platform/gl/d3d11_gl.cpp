@@ -158,6 +158,7 @@ struct ProgramBlock
     int slot;
     bool vertexStage;
     bool pixelStage;
+    GLint size;
 };
 
 struct Program
@@ -277,7 +278,9 @@ const Program& GetProgram(const ShaderEntry* vs, const ShaderEntry* ps)
                 continue;
             }
             glUniformBlockBinding(program.name, index, binding);
-            program.blocks.push_back({ binding, cb.slot, stage == 0, stage == 1 });
+            GLint size = 0;
+            glGetActiveUniformBlockiv(program.name, index, GL_UNIFORM_BLOCK_DATA_SIZE, &size);
+            program.blocks.push_back({ binding, cb.slot, stage == 0, stage == 1, size });
         }
     }
 
@@ -721,6 +724,22 @@ private:
                         mPS ? mPS->entry->entry : "none");
     }
 
+    static GLuint ZeroBlock(GLint size)
+    {
+        static GLuint name = 0;
+        static GLint capacity = 0;
+        if (size > capacity)
+        {
+            capacity = size;
+            const std::vector<uint8_t> zeros(static_cast<size_t>(size), 0);
+            if (!name)
+                glGenBuffers(1, &name);
+            glBindBuffer(GL_UNIFORM_BUFFER, name);
+            glBufferData(GL_UNIFORM_BUFFER, size, zeros.data(), GL_STATIC_DRAW);
+        }
+        return name;
+    }
+
     bool Prepare(UINT startInstance, INT baseVertex)
     {
         if (!mVS)
@@ -750,7 +769,8 @@ private:
             Buffer* buffer = block.vertexStage ? mStage[0].constants[block.slot].get() : nullptr;
             if (!buffer && block.pixelStage)
                 buffer = mStage[1].constants[block.slot].get();
-            glBindBufferBase(GL_UNIFORM_BUFFER, block.binding, buffer ? buffer->name : 0);
+            // D3D reads zeros from an empty slot; WebGL drops the whole draw instead.
+            glBindBufferBase(GL_UNIFORM_BUFFER, block.binding, buffer ? buffer->name : ZeroBlock(block.size));
         }
         BindTextures(program);
         BindVertices(startInstance, baseVertex);

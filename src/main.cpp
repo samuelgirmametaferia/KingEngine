@@ -790,9 +790,11 @@ static int RunApp(const king::demo::AppOptions& options, HINSTANCE hInstance, in
             window.SetMouseCaptured(false);
             captureRefused = window.MouseCaptured() || pointerDown;
         }
+#ifndef __EMSCRIPTEN__
         std::string chosen;
         if (king::platform::TakeChosenFile(chosen))
             demo->OpenFile(scene, chosen);
+#endif
 #endif
 
         // The panel.
