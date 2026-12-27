@@ -69,6 +69,10 @@ if (EMSCRIPTEN)
         --use-preload-plugins
         "SHELL:--preload-file ${CMAKE_CURRENT_SOURCE_DIR}/assets/campus@/assets/campus"
     )
+    # -g3 also writes names and line tables into the module, about half of its size.
+    add_custom_command(TARGET King POST_BUILD
+        COMMAND ${EMSCRIPTEN_ROOT_PATH}/emstrip ${CMAKE_CURRENT_SOURCE_DIR}/web/king.wasm
+        VERBATIM)
 else()
     find_package(SDL3 REQUIRED CONFIG)
     find_library(OPENGL_FRAMEWORK OpenGL REQUIRED)
