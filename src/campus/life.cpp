@@ -274,9 +274,13 @@ void MakeCar(CarMeshes& car, int style, int detail)
     for (float z : at)
         if (z > c.tail + 0.03f && z < c.screen - 0.03f && std::fabs(z - c.roofFront) > 0.03f && std::fabs(z - c.roofRear) > 0.03f) roofline.push_back(z);
     const float rearPost = lerp(c.roofRear, c.tail, 0.45f);
-    for (float z : { c.pillar - 0.035f, c.pillar + 0.035f, rearPost - 0.06f, rearPost + 0.06f }) roofline.push_back(z);
+    // The edges of each pane must be stations themselves, or a slot opens between bands.
+    for (float edge : { c.pillar - 0.035f, c.pillar + 0.035f, rearPost - 0.06f, rearPost + 0.06f })
+    {
+        roofline.erase(std::remove_if(roofline.begin(), roofline.end(), [&](float z) { return std::fabs(z - edge) < 0.012f && z != c.tail && z != c.roofRear; }), roofline.end());
+        roofline.push_back(edge);
+    }
     std::sort(roofline.begin(), roofline.end());
-    roofline.erase(std::unique(roofline.begin(), roofline.end(), [](float a, float b) { return b - a < 0.009f; }), roofline.end());
     for (float s : { -1.0f, 1.0f })
     {
         auto band = [&](MeshData& m, float from, float to, int k0, int k1) {
