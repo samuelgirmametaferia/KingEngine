@@ -2,6 +2,7 @@
 
 #include <d3d11.h>
 #include <string>
+#include <vector>
 #include <unordered_map>
 
 namespace king::render::d3d11
@@ -22,6 +23,10 @@ public:
     // Returns an SRV for the requested texture path. If loading fails, returns a fallback.
     ID3D11ShaderResourceView* GetOrLoad2D(const std::wstring& path, bool srgb);
 
+    // Decodes a picture file to top-down RGBA8: WIC on Windows, the platform's own
+    // decoder elsewhere.
+    bool LoadWicRgba8(const std::wstring& path, std::vector<uint8_t>& outRgba, uint32_t& outW, uint32_t& outH);
+
     // Common fallbacks.
     ID3D11ShaderResourceView* White() const { return mWhiteSRV; }
     ID3D11ShaderResourceView* Black() const { return mBlackSRV; }
@@ -41,7 +46,6 @@ private:
     };
 
     bool CreateSolidColor(uint8_t r, uint8_t g, uint8_t b, uint8_t a, bool srgb, ID3D11ShaderResourceView** outSrv);
-    bool LoadWicRgba8(const std::wstring& path, std::vector<uint8_t>& outRgba, uint32_t& outW, uint32_t& outH);
     ID3D11ShaderResourceView* CreateTextureFromRgba8(const uint8_t* rgba, uint32_t w, uint32_t h, bool srgb);
 
 private:

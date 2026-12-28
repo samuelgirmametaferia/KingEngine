@@ -276,8 +276,9 @@ HRESULT RenderDeviceD3D11::Initialize(HWND hwnd, uint32_t width, uint32_t height
     if (EnvFlagW(L"KING_D3D11_DEBUG_LAYER"))
         createFlags |= D3D11_CREATE_DEVICE_DEBUG;
 
-    std::printf("InitD3D: creating device/swapchain (%ux%u)\n", width, height);
-    std::printf("InitD3D: debug layer %s\n", (createFlags & D3D11_CREATE_DEVICE_DEBUG) ? "ON" : "OFF");
+    std::printf("Graphics: creating device and swap chain (%ux%u)\n", width, height);
+    if (createFlags & D3D11_CREATE_DEVICE_DEBUG)
+        std::printf("Graphics: debug layer on\n");
 
     D3D_FEATURE_LEVEL fl{};
     HRESULT hr = TryCreateDeviceAndSwapChain(
@@ -326,7 +327,9 @@ HRESULT RenderDeviceD3D11::Initialize(HWND hwnd, uint32_t width, uint32_t height
     if (FAILED(hr))
         return hr;
 
-    std::printf("D3D device created. Feature level: 0x%X\n", (unsigned)fl);
+    #ifdef _WIN32
+    std::printf("Direct3D 11 device created. Feature level: 0x%X\n", (unsigned)fl);
+#endif
 
     // Try to acquire annotation interface for GPU markers.
     if (mContext)

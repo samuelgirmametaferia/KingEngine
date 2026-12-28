@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>King Engine</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #0b0c0f; }
+  body { font: 13px/1.5 ui-sans-serif, system-ui, sans-serif; color: #e8e9ec; }
+  canvas { display: block; width: 100%; height: 100%; outline: none; }
+  .panel { position: fixed; padding: 10px 14px; border-radius: 8px; background: rgba(11, 12, 15, .72); }
+  #about { top: 12px; right: 12px; max-width: min(360px, calc(100vw - 52px)); }
+  #about b { display: block; font-size: 14px; }
+  #about a { color: inherit; }
+  #status { top: 50%; left: 50%; transform: translate(-50%, -50%); }
+  body.locked .panel { opacity: 0; transition: opacity .3s; }
+</style>
+</head>
+<body>
+<canvas id="canvas" tabindex="0"></canvas>
+<div class="panel" id="about">
+  <b>King Engine</b>
+  A C++ renderer compiled to WebAssembly, drawing through WebGL2.
+  <div><a href="?scene=campus">Campus</a> · <a href="?scene=spheres">Spheres</a></div>
+</div>
+<div class="panel" id="status">Loading</div>
+<script>
+  const canvas = document.getElementById('canvas');
+  const status = document.getElementById('status');
+  const fail = (text) => { status.hidden = false; status.textContent = text; };
+  const scene = new URLSearchParams(location.search).get('scene') === 'spheres' ? 'spheres' : 'campus';
+
+  document.addEventListener('pointerlockchange', () =>
+    document.body.classList.toggle('locked', document.pointerLockElement === canvas));
+  canvas.addEventListener('contextmenu', (event) => event.preventDefault());
+
+  var Module = {
+    canvas: canvas,
+    arguments: ['--scene', scene],
+    print: (text) => console.log(text),
+    printErr: (text) => console.error(text),
+    onRuntimeInitialized: () => { status.hidden = true; },
+    onAbort: () => fail('The engine stopped. See the browser console.'),
+  };
+
+  if (!document.createElement('canvas').getContext('webgl2')) {
+    fail('This demo needs WebGL2.');
+  } else {
+    const script = document.createElement('script');
+    script.src = 'king.js';
+    script.onerror = () => fail('The engine has not been built. Run the web build first.');
+    document.body.appendChild(script);
+  }
+</script>
+</body>
+</html>

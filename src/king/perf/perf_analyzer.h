@@ -12,6 +12,9 @@ class PerfAnalyzer
 public:
     struct Settings
     {
+        // Lets "Settings s = {}" below compile with Clang.
+        Settings() {}
+
         bool enabled = true;
         bool printToStdout = true;
 

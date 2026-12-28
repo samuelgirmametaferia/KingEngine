@@ -1,4 +1,5 @@
 #include "shadows.h"
+#include "cutout_d3d11.h"
 
 #include "../../render/shader.h"
 #include "../../ecs/components.h"
@@ -41,6 +42,59 @@ static king::Float3 NormalizeOrDefault(const king::Float3& v, const king::Float3
 
 namespace king::render::d3d11
 {
+
+namespace
+{
+
+// Draws one cascade's casters: solid meshes depth only, cutout meshes through their atlas.
+void DrawCasters(ID3D11DeviceContext* dc, const std::vector<ShadowsD3D11::DrawBatch>& batches, ID3D11Buffer* instanceVB, UINT instanceStride,
+                 const CutoutD3D11* cutout, uint32_t cascade, ID3D11VertexShader* solid, ID3D11InputLayout* solidLayout, ID3D11RasterizerState* solidRaster)
+{
+    bool cards = false;
+    for (const ShadowsD3D11::DrawBatch& b : batches)
+    {
+        if (!b.vb || b.instanceCount == 0 || (b.cardVb && !(cutout && cutout->Ready())))
+            continue;
+        if (cards != (b.cardVb != nullptr))
+        {
+            cards = b.cardVb != nullptr;
+            if (cards)
+            {
+                cutout->BindShadow(dc, cascade);
+                dc->RSSetState(cutout->TwoSided());
+            }
+            else
+            {
+                dc->IASetInputLayout(solidLayout);
+                dc->VSSetShader(solid, nullptr, 0);
+                dc->PSSetShader(nullptr, nullptr, 0);
+                dc->RSSetState(solidRaster);
+            }
+        }
+
+        ID3D11Buffer* vbs[2] = { b.vb, instanceVB };
+        UINT strides[2] = { (UINT)sizeof(king::VertexPN), instanceStride };
+        UINT offsets[2] = { 0u, 0u };
+        dc->IASetVertexBuffers(0, 2, vbs, strides, offsets);
+        if (b.cardVb)
+        {
+            const UINT stride = 4 * sizeof(float), offset = 0;
+            dc->IASetVertexBuffers(2, 1, &b.cardVb, &stride, &offset);
+        }
+
+        if (b.ib && b.indexCount > 0)
+        {
+            dc->IASetIndexBuffer(b.ib, DXGI_FORMAT_R16_UINT, 0);
+            dc->DrawIndexedInstanced(b.indexCount, b.instanceCount, 0, 0, b.startInstance);
+        }
+        else if (b.vertexCount > 0)
+        {
+            dc->DrawInstanced(b.vertexCount, b.instanceCount, 0, b.startInstance);
+        }
+    }
+}
+
+} // namespace
 
 ShadowsD3D11::~ShadowsD3D11()
 {
@@ -147,6 +201,8 @@ void ShadowsD3D11::Shutdown()
 
     SafeRelease((IUnknown*)mShadowRS);
     mShadowRS = nullptr;
+    SafeRelease((IUnknown*)mShadowRSTwoSided);
+    mShadowRSTwoSided = nullptr;
 
     SafeRelease((IUnknown*)mShadowSRV);
     mShadowSRV = nullptr;
@@ -303,6 +359,12 @@ void ShadowsD3D11::EnsureResources(RenderDeviceD3D11& device, uint32_t cascadeCo
     rs.SlopeScaledDepthBias = 1.25f;
     rs.DepthBiasClamp = 0.0f;
     (void)d->CreateRasterizerState(&rs, &mShadowRS);
+    SafeRelease((IUnknown*)mShadowRSTwoSided);
+    mShadowRSTwoSided = nullptr;
+    rs.CullMode = D3D11_CULL_NONE;
+    rs.DepthBias = 2;
+    rs.SlopeScaledDepthBias = 1.5f;
+    (void)d->CreateRasterizerState(&rs, &mShadowRSTwoSided);
 
     mShadowMapSize = size;
     mShadowCascadeCount = cascades;
@@ -386,6 +448,34 @@ bool ShadowsD3D11::ComputeCascades(
         return out;
     };
 
+    mTwoSided = settings.aroundViewer;
+    if (settings.aroundViewer)
+    {
+        constexpr float kTowardSun = 500.0f; // how far away a caster can be
+        const float largest = settings.radius[kMaxCascades - 1];
+        // A light view with a fixed origin, so snapping to texels holds as the viewer moves.
+        const XMMATRIX lv = XMMatrixLookAtLH(XMVectorZero(), dir, up);
+        const XMVECTOR at = XMVector3TransformCoord(XMVectorSet(settings.viewer.x, settings.viewer.y, settings.viewer.z, 1.0f), lv);
+        for (uint32_t c = 0; c < cascadeCount; ++c)
+        {
+            const float r = settings.radius[c];
+            const float texel = 2.0f * r / shadowSize;
+            // The wider ones move in larger jumps (still whole texels), so their
+            // maps stay good for many frames of walking.
+            const float step = c == 0 ? texel : texel * 48.0f;
+            const float cx = std::floor(XMVectorGetX(at) / step) * step;
+            const float cy = std::floor(XMVectorGetY(at) / step) * step;
+            const float cz = std::floor(XMVectorGetZ(at) / 4.0f) * 4.0f;
+            outCascadeViewProj[c] = storeMat(lv * XMMatrixOrthographicOffCenterLH(cx - r, cx + r, cy - r, cy + r, cz - kTowardSun, cz + largest));
+            mCascadeInfo[c] = texel;
+        }
+        mCascadeInfo[3] = kTowardSun + largest;
+        outShadowBias = 0.06f / mCascadeInfo[3];
+        outShadowTexelSize[0] = 1.0f / shadowSize;
+        outShadowTexelSize[1] = 1.0f / shadowSize;
+        return true;
+    }
+
     auto computeCascadeVP = [&](float zNearNdc, float zFarNdc) -> Mat4x4
     {
         const XMVECTOR clipCorners[8] = {
@@ -431,7 +521,8 @@ bool ShadowsD3D11::ComputeCascades(
         const float xyPad = std::max(2.0f, 0.05f * std::max(baseExtentX, baseExtentY));
         const float zPad = std::max(10.0f, 0.10f * baseExtentZ);
 
-        float nearLS = minZ - zPad;
+        // Casters between the slice and the sun still shadow it.
+        float nearLS = minZ - zPad - 300.0f;
         float farLS = maxZ + zPad;
         if (farLS < nearLS + 1.0f)
             farLS = nearLS + 1.0f;
@@ -503,7 +594,8 @@ void ShadowsD3D11::Render(
     uint32_t instanceStride,
     const Mat4x4 cascadeViewProj[kMaxCascades],
     uint32_t cascadeCount,
-    bool debugReadbackOnce)
+    bool debugReadbackOnce,
+    uint32_t keep)
 {
     ID3D11DeviceContext* ctx = device.Context();
     if (!ctx || !mShadowDSV[0] || !mShadowRS || !mVSShadow || !instanceVB || !inputLayout)
@@ -541,7 +633,7 @@ void ShadowsD3D11::Render(
 
     auto RecordCascade = [&](ID3D11DeviceContext* dc, uint32_t c)
     {
-        if (!dc)
+        if (!dc || (keep & (1u << c)) != 0)
             return;
 
         dc->ClearState();
@@ -550,7 +642,7 @@ void ShadowsD3D11::Render(
         dc->OMSetRenderTargets(0, nullptr, mShadowDSV[c]);
         dc->ClearDepthStencilView(mShadowDSV[c], D3D11_CLEAR_DEPTH, 1.0f, 0);
         dc->RSSetViewports(1, &mShadowViewport);
-        dc->RSSetState(mShadowRS);
+        dc->RSSetState(mTwoSided && mShadowRSTwoSided ? mShadowRSTwoSided : mShadowRS);
 
         dc->IASetInputLayout(inputLayout);
         dc->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -560,27 +652,8 @@ void ShadowsD3D11::Render(
         // Shadow VS reads ShadowCB at b2.
         dc->VSSetConstantBuffers(2, 1, &mShadowCB[c]);
 
-        const std::vector<DrawBatch>& batches = batchesPerCascade[c];
-        for (const DrawBatch& b : batches)
-        {
-            if (!b.vb || b.instanceCount == 0)
-                continue;
-
-            ID3D11Buffer* vbs[2] = { b.vb, instanceVB };
-            UINT strides[2] = { (UINT)sizeof(king::VertexPN), (UINT)instanceStride };
-            UINT offsets[2] = { 0u, 0u };
-            dc->IASetVertexBuffers(0, 2, vbs, strides, offsets);
-
-            if (b.ib && b.indexCount > 0)
-            {
-                dc->IASetIndexBuffer(b.ib, DXGI_FORMAT_R16_UINT, 0);
-                dc->DrawIndexedInstanced(b.indexCount, b.instanceCount, 0, 0, b.startInstance);
-            }
-            else if (b.vertexCount > 0)
-            {
-                dc->DrawInstanced(b.vertexCount, b.instanceCount, 0, b.startInstance);
-            }
-        }
+        DrawCasters(dc, batchesPerCascade[c], instanceVB, (UINT)instanceStride, mCutout, c, mVSShadow, inputLayout,
+                    mTwoSided && mShadowRSTwoSided ? mShadowRSTwoSided : mShadowRS);
 
         ID3D11CommandList* cl = nullptr;
         if (SUCCEEDED(dc->FinishCommandList(FALSE, &cl)))
@@ -588,45 +661,28 @@ void ShadowsD3D11::Render(
     };
 
     // If configured for 0/1 threads, record sequentially (avoid per-frame thread creation).
-    if (requestedThreads <= 1)
+    if (requestedThreads <= 1 || ctxCount == 0)
     {
         for (uint32_t c = 0; c < cascades; ++c)
         {
             ID3D11DeviceContext* dc = (ctxCount > 0) ? mDeferredContexts[c % ctxCount] : nullptr;
+            if ((keep & (1u << c)) != 0)
+                continue;
             if (!dc)
             {
                 // Fallback: execute directly on the immediate context.
                 ctx->OMSetRenderTargets(0, nullptr, mShadowDSV[c]);
                 ctx->ClearDepthStencilView(mShadowDSV[c], D3D11_CLEAR_DEPTH, 1.0f, 0);
                 ctx->RSSetViewports(1, &mShadowViewport);
-                ctx->RSSetState(mShadowRS);
+                ctx->RSSetState(mTwoSided && mShadowRSTwoSided ? mShadowRSTwoSided : mShadowRS);
                 ctx->IASetInputLayout(inputLayout);
                 ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
                 ctx->VSSetShader(mVSShadow, nullptr, 0);
                 ctx->PSSetShader(nullptr, nullptr, 0);
                 ctx->VSSetConstantBuffers(2, 1, &mShadowCB[c]);
 
-                const std::vector<DrawBatch>& batches = batchesPerCascade[c];
-                for (const DrawBatch& b : batches)
-                {
-                    if (!b.vb || b.instanceCount == 0)
-                        continue;
-
-                    ID3D11Buffer* vbs[2] = { b.vb, instanceVB };
-                    UINT strides[2] = { (UINT)sizeof(king::VertexPN), (UINT)instanceStride };
-                    UINT offsets[2] = { 0u, 0u };
-                    ctx->IASetVertexBuffers(0, 2, vbs, strides, offsets);
-
-                    if (b.ib && b.indexCount > 0)
-                    {
-                        ctx->IASetIndexBuffer(b.ib, DXGI_FORMAT_R16_UINT, 0);
-                        ctx->DrawIndexedInstanced(b.indexCount, b.instanceCount, 0, 0, b.startInstance);
-                    }
-                    else if (b.vertexCount > 0)
-                    {
-                        ctx->DrawInstanced(b.vertexCount, b.instanceCount, 0, b.startInstance);
-                    }
-                }
+                DrawCasters(ctx, batchesPerCascade[c], instanceVB, (UINT)instanceStride, mCutout, c, mVSShadow, inputLayout,
+                            mTwoSided && mShadowRSTwoSided ? mShadowRSTwoSided : mShadowRS);
             }
             else
             {

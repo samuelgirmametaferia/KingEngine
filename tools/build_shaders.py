@@ -1,0 +1,200 @@
+#!/usr/bin/env python3
+"""Translate the engine's HLSL to GLSL ahead of time and embed it as a C++ table.
+
+D3D11 binds resources by HLSL register, GL by name, so the register() declarations
+are recorded next to each translated shader for the runtime to bind by slot.
+"""
+
+import argparse
+import json
+import pathlib
+import re
+import subprocess
+import sys
+import tempfile
+
+SHADING_MODEL_ENTRIES = ("VSMain", "PSMain", "PSMainMRT")
+
+
+class TranslateError(RuntimeError):
+    pass
+
+
+def run(cmd):
+    result = subprocess.run(cmd, capture_output=True, text=True)
+    if result.returncode != 0:
+        raise TranslateError(f"{' '.join(map(str, cmd))}\n{result.stdout}{result.stderr}")
+    return result.stdout
+
+
+def strip_comments(source):
+    source = re.sub(r"/\*.*?\*/", "", source, flags=re.S)
+    return re.sub(r"//[^\n]*", "", source)
+
+
+def parse_source(path):
+    source = strip_comments(path.read_text())
+
+    textures = {
+        name: int(slot)
+        for name, slot in re.findall(
+            r"\bTexture\w*\s*(?:<[^>]*>)?\s+(\w+)\s*:\s*register\s*\(\s*t(\d+)\s*\)", source
+        )
+    }
+    samplers = {
+        name: int(slot)
+        for name, slot in re.findall(
+            r"\bSampler(?:Comparison)?State\s+(\w+)\s*:\s*register\s*\(\s*s(\d+)\s*\)", source
+        )
+    }
+    cbuffers = {
+        name: int(slot)
+        for name, slot in re.findall(r"\bcbuffer\s+(\w+)\s*:\s*register\s*\(\s*b(\d+)\s*\)", source)
+    }
+
+    structs = {}
+    for name, body in re.findall(r"\bstruct\s+(\w+)\s*\{(.*?)\}\s*;", source, flags=re.S):
+        structs[name] = dict(re.findall(r"(\w+)\s*:\s*(\w+)\s*;", body))
+
+    entries = []
+    pattern = re.compile(r"^[ \t]*(?!static\b|return\b)[\w<>]+[ \t]+((?:VS|PS)\w+)[ \t]*\(([^)]*)\)", re.M)
+    for match in pattern.finditer(source):
+        entries.append((match.group(1), match.group(2)))
+
+    return source, textures, samplers, cbuffers, structs, entries
+
+
+def split_semantic(semantic):
+    match = re.match(r"^(.*?)(\d*)$", semantic)
+    return match.group(1).upper(), int(match.group(2) or 0)
+
+
+def translate(args, path, parsed, entry, params, defines, workdir):
+    _, textures, samplers, cbuffers, structs, _ = parsed
+    stage = "vert" if entry.startswith("VS") else "frag"
+    spv = workdir / "shader.spv"
+
+    compile_cmd = [args.glslang, "-D", "-V", "-S", stage, "-e", entry,
+                   "--auto-map-bindings", "--auto-map-locations", "-o", spv]
+    for name, value in defines:
+        compile_cmd += ["--define-macro", f"{name}={value}"]
+    run(compile_cmd + [path])
+
+    reflection = json.loads(run([args.spirv_cross, spv, "--reflect"]))
+
+    cross_cmd = [args.spirv_cross, spv, "--fixup-clipspace", "--flip-vert-y"]
+    if args.target == "es300":
+        cross_cmd += ["--version", "300", "--es"]
+    else:
+        cross_cmd += ["--version", "410", "--no-es", "--no-420pack-extension"]
+
+    # Vertex outputs and fragment inputs are linked by name in these GLSL versions.
+    direction = "out" if stage == "vert" else "in"
+    for item in reflection.get("outputs" if stage == "vert" else "inputs", []):
+        cross_cmd += ["--rename-interface-variable", direction, str(item["location"]), f"kv{item['location']}"]
+    glsl = run(cross_cmd)
+
+    attribs = []
+    if stage == "vert":
+        struct_name = params.split()[0] if params.split() else ""
+        members = structs.get(struct_name, {})
+        for item in reflection.get("inputs", []):
+            member = item["name"].split(".")[-1]
+            if member not in members:
+                raise TranslateError(f"{path.name}:{entry}: no semantic for vertex input {item['name']}")
+            semantic, index = split_semantic(members[member])
+            attribs.append((semantic, index, item["location"]))
+
+    bindings = []
+    for glsl_name in re.findall(r"uniform\s+(?:\w+\s+)?\w*sampler\w+\s+(SPIRV_Cross_Combined\w+)\s*;", glsl):
+        rest = glsl_name[len("SPIRV_Cross_Combined"):]
+        found = [(t, s) for t in textures for s in samplers if t + s == rest]
+        if not found:
+            raise TranslateError(f"{path.name}:{entry}: cannot split combined sampler {glsl_name}")
+        texture, sampler = found[0]
+        bindings.append((glsl_name, textures[texture], samplers[sampler]))
+
+    blocks = []
+    for ubo in reflection.get("ubos", []):
+        if ubo["name"] not in cbuffers:
+            raise TranslateError(f"{path.name}:{entry}: cbuffer {ubo['name']} has no register()")
+        blocks.append((ubo["name"], cbuffers[ubo["name"]], ubo["block_size"]))
+
+    return {
+        "file": path.name,
+        "entry": entry,
+        "defines": "".join(f"{n}={v};" for n, v in sorted(defines)),
+        "stage": stage[0],
+        "glsl": glsl,
+        "attribs": attribs,
+        "textures": bindings,
+        "cbuffers": blocks,
+    }
+
+
+def c_string(text):
+    return json.dumps(text)
+
+
+def emit(shaders, out_path):
+    lines = [
+        "// Generated by tools/build_shaders.py. Do not edit.",
+        '#include "shader_table.h"',
+        "",
+        "namespace king::gfx",
+        "{",
+    ]
+    for index, shader in enumerate(shaders):
+        for key, kind, fmt in (
+            ("attribs", "ShaderAttrib", lambda a: f"{{{c_string(a[0])}, {a[1]}, {a[2]}}}"),
+            ("textures", "ShaderTexture", lambda t: f"{{{c_string(t[0])}, {t[1]}, {t[2]}}}"),
+            ("cbuffers", "ShaderCBuffer", lambda c: f"{{{c_string(c[0])}, {c[1]}, {c[2]}}}"),
+        ):
+            if shader[key]:
+                body = ", ".join(fmt(item) for item in shader[key])
+                lines.append(f"static const {kind} k{key}{index}[] = {{ {body} }};")
+        lines.append(f'static const char k_glsl{index}[] = R"GLSL({shader["glsl"]})GLSL";')
+
+    lines.append("")
+    lines.append("const ShaderEntry kShaderTable[] = {")
+    for index, s in enumerate(shaders):
+        parts = [c_string(s["file"]), c_string(s["entry"]), c_string(s["defines"]), f"'{s['stage']}'", f"k_glsl{index}"]
+        for key in ("attribs", "textures", "cbuffers"):
+            parts.append(f"k{key}{index}" if s[key] else "nullptr")
+            parts.append(str(len(s[key])))
+        lines.append("    { " + ", ".join(parts) + " },")
+    lines.append("};")
+    lines.append(f"const int kShaderTableSize = {len(shaders)};")
+    lines.append("} // namespace king::gfx")
+    out_path.write_text("\n".join(lines) + "\n")
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--glslang", required=True)
+    parser.add_argument("--spirv-cross", required=True)
+    parser.add_argument("--target", choices=("es300", "gl410"), required=True)
+    parser.add_argument("--out", required=True, type=pathlib.Path)
+    parser.add_argument("sources", nargs="+", type=pathlib.Path)
+    args = parser.parse_args()
+
+    shaders = []
+    with tempfile.TemporaryDirectory() as tmp:
+        workdir = pathlib.Path(tmp)
+        for path in args.sources:
+            parsed = parse_source(path)
+            for entry, params in parsed[5]:
+                variants = [[]]
+                if "KING_SHADING_MODEL" in parsed[0] and entry in SHADING_MODEL_ENTRIES:
+                    variants += [[("KING_SHADING_MODEL", str(m))] for m in range(3)]
+                for defines in variants:
+                    try:
+                        shaders.append(translate(args, path, parsed, entry, params, defines, workdir))
+                    except TranslateError as error:
+                        sys.exit(f"shader translation failed for {path.name}:{entry}\n{error}")
+
+    emit(shaders, args.out)
+
+
+if __name__ == "__main__":
+    main()

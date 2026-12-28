@@ -16,7 +16,7 @@ cbuffer CameraCB : register(b0)
     float gExposure;
 
     float gAoStrength;
-    float3 _padPost;
+    float _padPost_x; float _padPost_y; float _padPost_z;
 };
 
 // Frozen material uniform layout (instances differ only by values).
@@ -48,26 +48,26 @@ struct LightData
     float innerConeCos;
 
     float outerConeCos;
-    float3 _padF0;
+    float _padF0_x; float _padF0_y; float _padF0_z;
 };
 
 cbuffer LightCB : register(b1)
 {
     uint gLightCount;
-    uint3 _pad0;
+    uint _pad0_x; uint _pad0_y; uint _pad0_z;
     LightData gLights[MAX_LIGHTS];
 
     row_major float4x4 gLightViewProj[3];
     float4 gCascadeSplitsNdc; // x=split1, y=split2, z=split3(typically 1), w=unused
     uint gCascadeCount;
-    float3 _padCsm;
+    float _padCsm_x; float _padCsm_y; float _padCsm_z;
 
     float2 gShadowTexelSize;
     float gShadowBias;
     float gShadowStrength;
 
     float gShadowMinVisibility;
-    float3 _padShadowMin;
+    float _padShadowMin_x; float _padShadowMin_y; float _padShadowMin_z;
 
     // x=fadeStartNdc, y=fadeEndNdc, z=shadowSoftness, w=shadowFlags (packed as float)
     float4 gShadowExtras;
@@ -185,8 +185,8 @@ struct VSIn
     float4 albedo : COLOR0;
 
     float2 rm : TEXCOORD8;     // x=roughness, y=metallic (not fully used yet)
-    uint lightMask : TEXCOORD9;
-    uint flags : TEXCOORD10;   // bit0 receivesShadows
+    nointerpolation uint lightMask : TEXCOORD9;
+    nointerpolation uint flags : TEXCOORD10;   // bit0 receivesShadows
 };
 
 struct VSOut
@@ -196,8 +196,8 @@ struct VSOut
     float3 nrm : TEXCOORD1;
     float4 albedo : COLOR0;
     float2 rm : TEXCOORD2;
-    uint lightMask : TEXCOORD3;
-    uint flags : TEXCOORD4;
+    nointerpolation uint lightMask : TEXCOORD3;
+    nointerpolation uint flags : TEXCOORD4;
 };
 
 VSOut VSMain(VSIn v)
@@ -913,15 +913,6 @@ FSOut VSTonemapMain(uint vid : SV_VertexID)
     return VSFullscreenMain(vid);
 }
 
-static float3 LinearToSrgb(float3 x)
-{
-    x = saturate(x);
-    float3 lo = x * 12.92;
-    float3 hi = 1.055 * pow(x, 1.0 / 2.4) - 0.055;
-    float3 m = step(0.0031308, x);
-    return lerp(lo, hi, m);
-}
-
 float4 PSVignetteMain(FSOut i) : SV_TARGET
 {
     float3 hdr = gPostIn.Sample(gLinearClamp, i.uv).rgb;
@@ -1007,8 +998,7 @@ float4 PSTonemapMain(FSOut i) : SV_TARGET
 
     hdr *= max(gExposure, 0.0);
     float3 ldr = ApplyTonemapACES(hdr);
-    // Swapchain backbuffer is typically UNORM (linear). Convert to sRGB for correct display.
-    ldr = LinearToSrgb(ldr);
+    // The back buffer is written through an sRGB view, which encodes on store.
     return float4(ldr, 1.0);
 }
 

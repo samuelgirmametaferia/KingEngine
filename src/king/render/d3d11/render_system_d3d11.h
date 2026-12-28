@@ -1,5 +1,6 @@
 #pragma once
 
+#include "cutout_d3d11.h"
 #include "../../ecs/scene.h"
 #include "../../scene/frustum.h"
 #include "../../render/material.h"
@@ -8,6 +9,7 @@
 #include "shader_program_d3d11.h"
 #include "texture_manager_d3d11.h"
 #include "post_process_d3d11.h"
+#include "cinematic_d3d11.h"
 
 #include "../../perf/perf_analyzer.h"
 #include "../../perf/gpu_profiler_d3d11.h"
@@ -43,6 +45,9 @@ public:
         // Exposure (used by tonemap). If you also pass exposure as an argument,
         // the argument wins.
         float exposure = 1.0f;
+
+        // Linear HDR colour behind everything.
+        float clearColor[3] = { 0.06f, 0.06f, 0.08f };
 
         // Post (final output)
         // If > 0, tonemap pass multiplies HDR by AO (SSAO or white fallback).
@@ -108,6 +113,10 @@ public:
         uint32_t shadowDebugView = 0;
         // If true, prints shadow-map min/max depth once.
         bool debugShadowReadbackOnce = false;
+
+        // If set, the frame is drawn by the cinematic pipeline instead of the plain
+        // forward and post passes. The pointed-to data must outlive the call.
+        const king::render::CinematicSettings* cinematic = nullptr;
 
         // SSAO
         float ssaoRadius = 0.6f;
@@ -291,6 +300,7 @@ private:
 
         Float3 boundsCenter{ 0, 0, 0 };
         float boundsRadius = 0.0f;
+        uint32_t entity = 0;
     };
 
     struct Batch
@@ -366,6 +376,17 @@ private:
     std::vector<InstanceData> mShadowInstancesScratch;
     std::vector<ShadowsD3D11::DrawBatch> mShadowDrawBatchesPerCascade[3];
 
+    // What each shadow map was last drawn from, to leave unchanged ones alone.
+    struct ShadowDrawn
+    {
+        uint64_t view = 0;    // light matrix and the map itself
+        uint64_t casters = 0; // meshes and where they stand
+    };
+    ShadowDrawn mShadowDrawn[3];
+    // Where everything stood a frame ago; the temporal filter follows what has moved.
+    std::unordered_map<uint32_t, Transform> mPlaces;
+    uint32_t mShadowFrame = 0;
+
         // Point shadow scratch (single cubemap)
         std::vector<const SnapshotItem*> mPointShadowCasterPtrs;
         std::vector<InstanceData> mPointShadowInstancesScratch;
@@ -401,6 +422,8 @@ private:
     ID3D11InputLayout* mInputLayout = nullptr;
 
     PostProcessD3D11 mPost;
+    std::unique_ptr<CinematicD3D11> mCinematic;
+    std::unique_ptr<CutoutD3D11> mCutout; // created on first use
 
     ID3D11Buffer* mCameraCB = nullptr;
     ID3D11Buffer* mLightCB = nullptr;

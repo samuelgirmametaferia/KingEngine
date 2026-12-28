@@ -188,6 +188,7 @@ static std::string MakeDefinesKey(std::vector<king::ShaderDefine> defines)
 }
 }
 
+
 namespace king::render::d3d11
 {
 
@@ -776,6 +777,9 @@ bool RenderSystemD3D11::Initialize(RenderDeviceD3D11& device, const std::wstring
     {
         const king::ThreadConfig& tc = king::GetThreadConfig();
         mUsePrepareWorker = (tc.renderPrepareWorkerThreads > 0);
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+        mUsePrepareWorker = false; // the page is built without threads
+#endif
     }
 
     // Cache init-time feature switches to avoid per-frame env checks.
@@ -957,6 +961,7 @@ void RenderSystemD3D11::Shutdown()
     SafeRelease(tmp);
     mInputLayout = nullptr;
 
+    mCinematic.reset();
     mPost.Shutdown();
 
     tmp = (IUnknown*)mVS;
@@ -1031,6 +1036,7 @@ void RenderSystemD3D11::BuildSnapshot(Scene& scene, std::vector<SnapshotItem>& o
             it.flags |= kInstFlag_CastsShadows;
         it.boundsCenter = m->boundsCenter;
         it.boundsRadius = m->boundsRadius;
+        it.entity = e;
         outItems.push_back(it);
     }
 }
@@ -1042,7 +1048,8 @@ void RenderSystemD3D11::EnqueueBuild(std::vector<SnapshotItem>& items, const Fru
     {
         std::lock_guard<std::mutex> lock(mWorkMutex);
         // Swap so caller keeps a vector with capacity for the next frame.
-        mPendingItems.swap(items);
+        // A copy, not a swap: the shadow pass still reads the caller's list.
+        mPendingItems = items;
         mPendingFrustum = frustum;
         mPendingValid = true;
     }
@@ -1089,11 +1096,8 @@ void RenderSystemD3D11::BuildPreparedFrame(const std::vector<SnapshotItem>& item
 
         // Frustum culling (sphere)
         Sphere sp{};
-        sp.center = {
-            s.transform.position.x + s.boundsCenter.x,
-            s.transform.position.y + s.boundsCenter.y,
-            s.transform.position.z + s.boundsCenter.z
-        };
+        // Rotation and scale move an off-centre bounds centre.
+        sp.center = TransformPoint(TransformToWorld(s.transform), s.boundsCenter);
         const float sx = s.transform.scale.x;
         const float sy = s.transform.scale.y;
         const float sz = s.transform.scale.z;
@@ -1220,6 +1224,19 @@ void RenderSystemD3D11::EnsureMeshBuffers(RenderDeviceD3D11& device, Mesh& mesh)
         init.pSysMem = mesh.vertices.data();
 
         (void)d->CreateBuffer(&bd, &init, &mesh.vb);
+    }
+
+    if (!mesh.cardVb && !mesh.card.empty())
+    {
+        D3D11_BUFFER_DESC bd{};
+        bd.Usage = D3D11_USAGE_IMMUTABLE;
+        bd.ByteWidth = (UINT)(mesh.card.size() * sizeof(float));
+        bd.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+
+        D3D11_SUBRESOURCE_DATA init{};
+        init.pSysMem = mesh.card.data();
+
+        (void)d->CreateBuffer(&bd, &init, &mesh.cardVb);
     }
 
     if (!mesh.ib && !mesh.indices.empty())
@@ -1700,7 +1717,7 @@ void RenderSystemD3D11::RenderGeometryPass(
 
     // We only render to the HDR offscreen target if we're going to tonemap
     // (or if SSAO is enabled, since that path currently depends on HDR/G-buffer).
-    const bool doHdrTarget = (settings.enableHdr && doTonemap) || doSsao;
+    const bool doHdrTarget = !settings.cinematic && ((settings.enableHdr && doTonemap) || doSsao);
 
     if (doHdrTarget)
         EnsureHdrTargets(device, doSsao);
@@ -1734,7 +1751,9 @@ void RenderSystemD3D11::RenderGeometryPass(
     PreparedFrame frame;
     BuildSnapshot(scene, mSnapshotScratch);
 
-    if (!ConsumeReadyFrame(frame))
+    // The cinematic path culls on this thread: it also needs the list for the mirror,
+    // and recorded frames must not depend on worker timing.
+    if (settings.cinematic || !ConsumeReadyFrame(frame))
         BuildPreparedFrame(mSnapshotScratch, frustum, frame);
 
     if (frame.instances.empty() || frame.batches.empty())
@@ -1798,6 +1817,19 @@ void RenderSystemD3D11::RenderGeometryPass(
 
     Mat4x4 cascadeViewProj[kMaxCascades] = {};
     bool doShadows = false;
+    if (settings.cinematic && !settings.cinematic->cutoutAtlas.empty())
+    {
+        if (!mCutout)
+        {
+            mCutout = std::make_unique<CutoutD3D11>();
+            if (!mCutout->Initialize(device.Device(), *mShaderCache, mShaderDir + L"\\campus.hlsl"))
+                std::printf("Cutout materials failed to initialise.\n");
+        }
+        mCutout->SetAtlas(device.Device(), settings.cinematic->cutoutAtlas);
+        mShadows->SetCutout(mCutout.get());
+        mCutout->SetWind(device.Context(), settings.cinematic->seconds, settings.cinematic->wind);
+    }
+
     ID3D11ShaderResourceView* shadowSrv = nullptr;
     ID3D11SamplerState* shadowSamplerPoint = nullptr;
     ID3D11SamplerState* shadowSamplerLinear = nullptr;
@@ -1816,6 +1848,14 @@ void RenderSystemD3D11::RenderGeometryPass(
         shadowSettings.cascadeLambda = settings.cascadeLambda;
         shadowSettings.debugView = settings.shadowDebugView;
         shadowSettings.debugReadbackOnce = settings.debugShadowReadbackOnce;
+        if (settings.cinematic && settings.shadowMaxDistance > 0.0f)
+        {
+            shadowSettings.aroundViewer = true;
+            shadowSettings.viewer = cameraPos;
+            shadowSettings.radius[0] = settings.shadowMaxDistance * 0.10f;
+            shadowSettings.radius[1] = settings.shadowMaxDistance * 0.52f;
+            shadowSettings.radius[2] = settings.shadowMaxDistance * 1.35f;
+        }
 
         float splitsNdc[4] = {};
         uint32_t cascadeCount = 1;
@@ -1971,59 +2011,25 @@ void RenderSystemD3D11::RenderGeometryPass(
             return std::max(rx, std::max(ry, rz));
         };
 
+        // Casters are tested against the light's volume and nothing else: what the
+        // camera can see has no say in what may throw a shadow into view.
         auto intersectsCascade = [&](const SnapshotItem& s, const Mat4x4& cascadeVP) -> bool
         {
-            if (s.boundsRadius <= 0.0f)
+            const float scaleMax = std::max(std::fabs(s.transform.scale.x), std::max(std::fabs(s.transform.scale.y), std::fabs(s.transform.scale.z)));
+            const float radius = s.boundsRadius * scaleMax;
+            if (radius <= 1e-5f)
                 return false;
 
-            const float sx = std::fabs(s.transform.scale.x);
-            const float sy = std::fabs(s.transform.scale.y);
-            const float sz = std::fabs(s.transform.scale.z);
-            const float scaleMax = std::max(sx, std::max(sy, sz));
-            const float rWorld = s.boundsRadius * scaleMax;
-            if (rWorld <= 1e-5f)
-                return false;
-
-            const Mat4x4 Wm = TransformToWorld(s.transform);
-            const Float3 cws = TransformPoint(Wm, s.boundsCenter);
-
-            const XMMATRIX CVP = dx::LoadMat4x4(cascadeVP);
-            const XMVECTOR c0 = XMVectorSet(cws.x, cws.y, cws.z, 1.0f);
-            const XMVECTOR c1x = XMVectorSet(cws.x + rWorld, cws.y, cws.z, 1.0f);
-            const XMVECTOR c1y = XMVectorSet(cws.x, cws.y + rWorld, cws.z, 1.0f);
-            const XMVECTOR c1z = XMVectorSet(cws.x, cws.y, cws.z + rWorld, 1.0f);
-
-            const XMVECTOR p0 = XMVector4Transform(c0, CVP);
-            const XMVECTOR px = XMVector4Transform(c1x, CVP);
-            const XMVECTOR py = XMVector4Transform(c1y, CVP);
-            const XMVECTOR pz = XMVector4Transform(c1z, CVP);
-
-            const float w0 = std::max(1e-6f, XMVectorGetW(p0));
-            const float wx = std::max(1e-6f, XMVectorGetW(px));
-            const float wy = std::max(1e-6f, XMVectorGetW(py));
-            const float wz = std::max(1e-6f, XMVectorGetW(pz));
-
-            const float x0 = XMVectorGetX(p0) / w0;
-            const float y0 = XMVectorGetY(p0) / w0;
-            const float z0 = XMVectorGetZ(p0) / w0;
-
-            auto ndcDist = [&](const XMVECTOR& p, float w) -> float
+            const Float3 c = TransformPoint(TransformToWorld(s.transform), s.boundsCenter);
+            const float* m = cascadeVP.m;
+            // The cascades are orthographic: clip space is an affine image of the world.
+            for (int axis = 0; axis < 3; ++axis)
             {
-                const float xn = XMVectorGetX(p) / w;
-                const float yn = XMVectorGetY(p) / w;
-                const float dx = xn - x0;
-                const float dy = yn - y0;
-                return std::sqrt(dx * dx + dy * dy);
-            };
-
-            const float rNdcXY = std::max(ndcDist(px, wx), std::max(ndcDist(py, wy), ndcDist(pz, wz)));
-            // Conservative z radius: reuse XY radius.
-            const float rNdcZ = rNdcXY;
-
-            if (x0 < -1.0f - rNdcXY || x0 > 1.0f + rNdcXY) return false;
-            if (y0 < -1.0f - rNdcXY || y0 > 1.0f + rNdcXY) return false;
-            // D3D clip z for ortho is [0,1]
-            if (z0 < 0.0f - rNdcZ || z0 > 1.0f + rNdcZ) return false;
+                const float at = c.x * m[axis] + c.y * m[4 + axis] + c.z * m[8 + axis] + m[12 + axis];
+                const float reach = radius * std::sqrt(m[axis] * m[axis] + m[4 + axis] * m[4 + axis] + m[8 + axis] * m[8 + axis]);
+                if (at + reach < (axis == 2 ? 0.0f : -1.0f) || at - reach > 1.0f)
+                    return false;
+            }
             return true;
         };
 
@@ -2084,6 +2090,7 @@ void RenderSystemD3D11::RenderGeometryPass(
                     current = {};
                     current.vb = sp->mesh->vb;
                     current.ib = sp->mesh->ib;
+                    current.cardVb = sp->mesh->cardVb;
                     current.indexCount = (uint32_t)sp->mesh->indices.size();
                     current.vertexCount = (uint32_t)sp->mesh->vertices.size();
                     current.startInstance = (uint32_t)mShadowInstancesScratch.size();
@@ -2124,6 +2131,54 @@ void RenderSystemD3D11::RenderGeometryPass(
         }
 
         bool anyBatches = false;
+
+        // Most of the scene stands still, so a map drawn from the same matrix and the
+        // same casters is still right. When only something moving has changed, the
+        // wider cascades catch up every fourth or eighth frame, where it cannot be seen.
+        uint32_t keep = 0;
+        if (settings.cinematic)
+        {
+            auto mix = [](uint64_t h, const void* data, size_t size)
+            {
+                const unsigned char* b = static_cast<const unsigned char*>(data);
+                for (size_t i = 0; i + 4 <= size; i += 4)
+                {
+                    uint32_t word;
+                    std::memcpy(&word, b + i, 4);
+                    h = (h ^ word) * 1099511628211ull;
+                }
+                return h;
+            };
+            ++mShadowFrame;
+            ID3D11ShaderResourceView* map = mShadows->ShadowSRV();
+            for (uint32_t c = 0; c < cascades; ++c)
+            {
+                ShadowDrawn now;
+                now.view = mix(mix(14695981039346656037ull, &cascadeViewProj[c], sizeof(Mat4x4)), &map, sizeof(map));
+                now.view = mix(now.view, &settings.shadowMapSize, sizeof(settings.shadowMapSize));
+                now.casters = 14695981039346656037ull;
+                for (const SnapshotItem* item : mShadowCasterPtrs[c])
+                {
+                    now.casters = mix(now.casters, &item->mesh, sizeof(item->mesh));
+                    now.casters = mix(now.casters, &item->transform, sizeof(item->transform));
+                }
+                // The nearest map follows the leaves as they move.
+                if (c == 0 && mCutout)
+                {
+                    const uint32_t step = mCutout->WindStep();
+                    now.casters = mix(now.casters, &step, sizeof(step));
+                }
+                const bool due = now.view != mShadowDrawn[c].view ||
+                                 (now.casters != mShadowDrawn[c].casters && mShadowFrame % (c == 0 ? 1u : 2u << c) == 0);
+                if (due)
+                    mShadowDrawn[c] = now;
+                else
+                    keep |= 1u << c;
+            }
+        }
+        for (uint32_t c = 0; c < cascades; ++c)
+            if ((keep & (1u << c)) != 0)
+                mShadowDrawBatchesPerCascade[c].clear();
         for (uint32_t c = 0; c < cascades; ++c)
             anyBatches = anyBatches || !mShadowDrawBatchesPerCascade[c].empty();
 
@@ -2145,11 +2200,12 @@ void RenderSystemD3D11::RenderGeometryPass(
                         (uint32_t)sizeof(InstanceData),
                         cascadeViewProj,
                         lightCB.cascadeCount,
-                        settings.debugShadowReadbackOnce);
+                        settings.debugShadowReadbackOnce,
+                        keep);
                 }
             }
         }
-        else
+        else if (keep == 0)
         {
             static bool sPrintedShadowEmpty = false;
             if (!sPrintedShadowEmpty)
@@ -2390,7 +2446,8 @@ void RenderSystemD3D11::RenderGeometryPass(
 PointShadowPassDone:
 
     // Kick prep for the NEXT frame using the same snapshot we already built.
-    EnqueueBuild(mSnapshotScratch, frustum);
+    if (!settings.cinematic)
+        EnqueueBuild(mSnapshotScratch, frustum);
 
     // Optional: Depth prepass (depth-only). This is an engine-owned pass and does not vary per material.
     if (settings.enableDepthPrepass)
@@ -2452,7 +2509,7 @@ PointShadowPassDone:
     // Pass: Geometry
     king::perf::CpuScope cpuGeom(mPerf, "GeometryPass");
     GpuScopeGuard gpuGeom(mGpuPerf, ctx, "GeometryPass");
-    const float hdrClear[4] = { 0.06f, 0.06f, 0.08f, 1.0f };
+    const float hdrClear[4] = { settings.clearColor[0], settings.clearColor[1], settings.clearColor[2], 1.0f };
     ctx->ClearRenderTargetView(mainRtv, hdrClear);
 
     if (doSsao)
@@ -2607,7 +2664,7 @@ PointShadowPassDone:
         {
             if (p.empty())
                 return {};
-            const bool isAbs = (p.size() >= 2 && p[1] == ':') || (p.size() >= 2 && p[0] == '\\' && p[1] == '\\');
+            const bool isAbs = p[0] == '/' || (p.size() >= 2 && p[1] == ':') || (p.size() >= 2 && p[0] == '\\' && p[1] == '\\');
             if (isAbs)
                 return ToWide(p);
             if (!mShaderDir.empty())
@@ -2656,6 +2713,140 @@ PointShadowPassDone:
             std::memcpy(mm.pData, &cbd, sizeof(cbd));
             ctx->Unmap(mg->materialCB, 0);
         }
+    }
+
+    if (settings.cinematic)
+    {
+        const king::render::CinematicSettings& cinematic = *settings.cinematic;
+        if (!mCinematic)
+        {
+            mCinematic = std::make_unique<CinematicD3D11>();
+            if (!mCinematic->Initialize(device, *mShaderCache, mShaderDir))
+                std::printf("Cinematic pipeline failed to initialise.\n");
+        }
+        ShaderProgramD3D11* surface = GetOrCreateProgram(mShaderDir + L"\\campus.hlsl", {});
+        if (!surface)
+        {
+            device.EndGpuEvent();
+            return;
+        }
+
+        const CinematicD3D11::View camera{ viewProj, cameraPos };
+
+        // A second draw list for the mirror, culled by the mirrored frustum.
+        PreparedFrame mirrorList;
+        std::vector<const MaterialGpu*> mirrorMaterials;
+        const int mirror = CinematicD3D11::VisibleMirror(cinematic, camera);
+        if (mirror >= 0)
+        {
+            std::vector<SnapshotItem> items;
+            items.reserve(mSnapshotScratch.size());
+            for (const SnapshotItem& item : mSnapshotScratch)
+                if (((cinematic.mirrorSkipIds >> ((uint32_t)(item.albedo.w + 0.5f) % 32u)) & 1u) == 0u)
+                    items.push_back(item);
+            const Mat4x4 mirroredViewProj = CinematicD3D11::Mirrored(camera, cinematic.mirrors[mirror].height).viewProj;
+            BuildPreparedFrame(items, Frustum::FromViewProjection(mirroredViewProj), mirrorList);
+            mirrorMaterials.resize(mirrorList.materials.size(), nullptr);
+            for (size_t i = 0; i < mirrorList.materials.size(); ++i)
+                mirrorMaterials[i] = GetOrCreateMaterialGpu(mirrorList.materialKeys[i], mirrorList.materials[i]);
+        }
+
+        // Whatever stands somewhere else than it did is drawn once more, into the
+        // velocity map.
+        std::vector<InstanceData> movedInstances;
+        std::vector<Mat4x4> movedFrom;
+        std::vector<Mesh*> movedMeshes;
+        for (const SnapshotItem& item : mSnapshotScratch)
+        {
+            auto [place, fresh] = mPlaces.try_emplace(item.entity, item.transform);
+            if (fresh || std::memcmp(&place->second, &item.transform, sizeof(Transform)) == 0)
+                continue;
+            const Transform before = place->second;
+            place->second = item.transform;
+            const float dx = item.transform.position.x - cameraPos.x, dz = item.transform.position.z - cameraPos.z;
+            // Hidden things are scaled to nothing; far ones move by less than a pixel.
+            if (!item.mesh || !item.mesh->vb || !item.mesh->ib || !item.mesh->card.empty() ||
+                item.transform.scale.x == 0.0f || before.scale.x == 0.0f || dx * dx + dz * dz > 250.0f * 250.0f)
+                continue;
+            InstanceData data{};
+            data.world = TransformToWorld(item.transform);
+            movedInstances.push_back(data);
+            movedFrom.push_back(TransformToWorld(before));
+            movedMeshes.push_back(item.mesh);
+        }
+
+        const size_t mainCount = frame.instances.size();
+        const size_t movedStart = mainCount + mirrorList.instances.size();
+        EnsureInstanceBuffer(device, movedStart + movedInstances.size());
+        D3D11_MAPPED_SUBRESOURCE instances{};
+        if (!mInstanceVB || FAILED(ctx->Map(mInstanceVB, 0, D3D11_MAP_WRITE_DISCARD, 0, &instances)))
+        {
+            device.EndGpuEvent();
+            return;
+        }
+        std::memcpy(instances.pData, frame.instances.data(), mainCount * sizeof(InstanceData));
+        std::memcpy((InstanceData*)instances.pData + mainCount, mirrorList.instances.data(), mirrorList.instances.size() * sizeof(InstanceData));
+        std::memcpy((InstanceData*)instances.pData + movedStart, movedInstances.data(), movedInstances.size() * sizeof(InstanceData));
+        ctx->Unmap(mInstanceVB, 0);
+
+        auto draw = [&](const PreparedFrame& list, const std::vector<const MaterialGpu*>& materials, uint32_t firstInstance, bool cutout)
+        {
+            for (const Batch& b : list.batches)
+            {
+                if (!b.mesh || !b.mesh->vb || !b.mesh->ib || b.mesh->card.empty() == cutout)
+                    continue;
+                if (cutout)
+                {
+                    const UINT stride = 4 * sizeof(float), offset = 0;
+                    ctx->IASetVertexBuffers(2, 1, &b.mesh->cardVb, &stride, &offset);
+                }
+                const MaterialGpu* mg = b.materialIndex < materials.size() ? materials[b.materialIndex] : nullptr;
+                ID3D11ShaderResourceView* albedo = mg && mg->albedoSRV ? mg->albedoSRV : mTextures.White();
+                ctx->PSSetShaderResources(5, 1, &albedo);
+                ID3D11Buffer* vbs[2] = { b.mesh->vb, mInstanceVB };
+                UINT strides[2] = { (UINT)sizeof(VertexPN), (UINT)sizeof(InstanceData) };
+                UINT offsets[2] = { 0u, 0u };
+                ctx->IASetVertexBuffers(0, 2, vbs, strides, offsets);
+                ctx->IASetIndexBuffer(b.mesh->ib, DXGI_FORMAT_R16_UINT, 0);
+                ctx->DrawIndexedInstanced((UINT)b.mesh->indices.size(), b.instanceCount, 0, 0, firstInstance + b.startInstance);
+            }
+        };
+
+        CinematicD3D11::Frame out;
+        out.view = camera;
+        out.lightCB = mLightCB;
+        out.shadowMap = doShadows ? shadowSrv : nullptr;
+        out.shadowSampler = shadowSamplerLinear;
+        out.debugView = settings.shadowDebugView != 0;
+        if (doShadows)
+            std::memcpy(out.cascadeInfo, mShadows->CascadeInfo(), sizeof(out.cascadeInfo));
+        out.surfaceVS = surface->VS();
+        out.surfaceLayout = surface->InputLayout();
+        out.setCamera = [&](const CinematicD3D11::View& view)
+        {
+            UpdateCameraCB(ctx, view.viewProj, view.position, exposure, 0.0f);
+            ctx->VSSetConstantBuffers(0, 1, &mCameraCB);
+            ctx->PSSetConstantBuffers(0, 1, &mCameraCB);
+        };
+        out.drawScene = [&]() { draw(frame, frameMaterials, 0u, false); };
+        out.movedFrom = std::move(movedFrom);
+        out.drawMoved = [&](size_t i)
+        {
+            const Mesh* mesh = movedMeshes[i];
+            ID3D11Buffer* vbs[2] = { mesh->vb, mInstanceVB };
+            UINT strides[2] = { (UINT)sizeof(VertexPN), (UINT)sizeof(InstanceData) };
+            UINT offsets[2] = { 0u, 0u };
+            ctx->IASetVertexBuffers(0, 2, vbs, strides, offsets);
+            ctx->IASetIndexBuffer(mesh->ib, DXGI_FORMAT_R16_UINT, 0);
+            ctx->DrawIndexedInstanced((UINT)mesh->indices.size(), 1, 0, 0, (UINT)(movedStart + i));
+        };
+        out.drawMirrored = [&]() { draw(mirrorList, mirrorMaterials, (uint32_t)mainCount, false); };
+        out.cutout = mCutout && mCutout->Ready() ? mCutout.get() : nullptr;
+        out.drawCutouts = [&]() { draw(frame, frameMaterials, 0u, true); };
+        out.drawCutoutsMirrored = [&]() { draw(mirrorList, mirrorMaterials, (uint32_t)mainCount, true); };
+        device.EndGpuEvent();
+        mCinematic->Render(device, cinematic, out);
+        return;
     }
 
     // Default shaders (for old materials or compile failures).
@@ -3121,6 +3312,11 @@ void RenderSystemD3D11::ReleaseSceneMeshBuffers(Scene& scene)
         {
             m->ib->Release();
             m->ib = nullptr;
+        }
+        if (m->cardVb)
+        {
+            m->cardVb->Release();
+            m->cardVb = nullptr;
         }
     }
 }

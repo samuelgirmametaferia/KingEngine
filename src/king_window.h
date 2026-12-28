@@ -95,6 +95,12 @@ public:
 
     HWND Handle() const { return mHwnd; }
 
+#ifndef _WIN32
+    // Mouse look: hides the cursor and reports unbounded motion.
+    void SetMouseCaptured(bool captured);
+    bool MouseCaptured() const;
+#endif
+
     void SetTitle(std::wstring_view title);
     void SetIcon(HICON bigIcon, HICON smallIcon);
 
