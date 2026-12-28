@@ -132,7 +132,7 @@ bool FrontBehind(V eye, V d, float from)
         if (std::fabs(det) < 1e-9f || Dot(Cross(e1, e2), d) < 0) continue;
         const V s = eye - t.a, q = Cross(s, e1);
         const float u = Dot(s, h) / det, v = Dot(d, q) / det, w = Dot(e2, q) / det;
-        if (u >= 0 && v >= 0 && u + v <= 1 && w > from - 0.001f && w < from + 0.03f) return true;
+        if (u >= 0 && v >= 0 && u + v <= 1 && w > from - 0.001f && w < from + 0.07f) return true;
     }
     return false;
 }
