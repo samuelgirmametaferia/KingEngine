@@ -74,6 +74,8 @@ constexpr CarShape kCarShapes[kCarStyles] = {
     { 2.12f, 0.89f, 0.32f, 1.30f, -1.30f, 0.90f, 0.12f, -1.42f, -2.02f, 0.76f, 0.99f, 1.04f, 1.50f, -0.35f }, // hatchback
     { 2.32f, 0.96f, 0.37f, 1.45f, -1.40f, 1.00f, 0.40f, -1.90f, -2.24f, 0.92f, 1.13f, 1.19f, 1.77f, -0.42f }, // sport utility
     { 2.50f, 0.99f, 0.36f, 1.65f, -1.55f, 1.85f, 1.25f, -2.34f, -2.46f, 0.96f, 1.20f, 1.26f, 2.12f, 0.45f },  // van
+    { 2.27f, 0.905f, 0.30f, 1.43f, -1.386f }, // hybrid, car_hybrid.kmesh
+    { 2.00f, 0.955f, 0.32f, 1.197f, -1.319f }, // hatchback, car_hatch.kmesh
 };
 
 // A smooth sheet through rows of points. Normals come from the neighbours and face
@@ -164,11 +166,12 @@ void Wheel(CarMeshes& car, float x, float z, float r, int detail)
     }
     Disc(car.dark, face, side, 0.0f, r * 0.68f, around);
     Disc(car.dark, hub - V3(side * 0.11f, 0, 0), -side, 0.0f, r * 0.68f, around);
-    const V3 front = face + V3(side * 0.02f, 0, 0);
-    Disc(car.rim, front, side, r * 0.58f, r * 0.69f, around);
-    Disc(car.rim, front + V3(side * 0.008f, 0, 0), side, 0.0f, r * 0.19f, detail == 0 ? 12 : 6);
-    if (detail == 2) { Disc(car.rim, front, side, 0.0f, r * 0.6f, around); return; }
-    if (detail == 0) Disc(car.rim, face + V3(side * 0.004f, 0, 0), side, r * 0.3f, r * 0.42f, around); // brake disc
+    const V3 disc(x + side * 0.085f, 0, 0); // the turning part, about the axle
+    const V3 front = disc + V3(side * 0.02f, 0, 0);
+    Disc(car.wheel, front, side, r * 0.58f, r * 0.69f, around);
+    Disc(car.wheel, front + V3(side * 0.008f, 0, 0), side, 0.0f, r * 0.19f, detail == 0 ? 12 : 6);
+    if (detail == 2) { Disc(car.wheel, front, side, 0.0f, r * 0.6f, around); return; }
+    if (detail == 0) Disc(car.wheel, disc + V3(side * 0.004f, 0, 0), side, r * 0.3f, r * 0.42f, around); // brake disc
     for (int i = 0; i < 10; ++i)
     {
         // Five pairs, each leaning apart towards the rim.
@@ -176,7 +179,7 @@ void Wheel(CarMeshes& car, float x, float z, float r, int detail)
         const float a = mid + lean, c = mid + lean * 2.3f;
         const V3 u(0, std::sin(a), std::cos(a)), v(0, std::sin(c), std::cos(c)), w(0, std::cos(mid), -std::sin(mid));
         const V3 in = front + V3(side * 0.008f, 0, 0), lip = front;
-        car.rim.Quad(in + u * (r * 0.14f) - w * 0.016f, lip + v * (r * 0.6f) - w * 0.019f,
+        car.wheel.Quad(in + u * (r * 0.14f) - w * 0.016f, lip + v * (r * 0.6f) - w * 0.019f,
                      lip + v * (r * 0.6f) + w * 0.019f, in + u * (r * 0.14f) + w * 0.016f, normalize(V3(side, 0, 0) + w * (i & 1 ? 0.25f : -0.25f)));
     }
 }
@@ -396,8 +399,6 @@ void MakeCar(CarMeshes& car, int style, int detail)
 
     // Floor and wheel wells, so nothing is seen through the arches.
     car.dark.Box({ -W + 0.25f, 0.26f, -L + 0.3f }, { W - 0.25f, R * 2.0f + 0.05f, L - 0.3f }, 63);
-    for (float x : { -1.0f, 1.0f })
-        for (float z : { c.front, c.rear }) Wheel(car, x * (W - 0.145f), z, R, detail);
 
     // Lamps wrap round the corners; between the front pair is a slatted grille.
     const int round = detail == 0 ? 6 : 3;
@@ -424,6 +425,21 @@ void MakeCar(CarMeshes& car, int style, int detail)
 }
 
 float CarHalfLength(int style) { return kCarShapes[style].half; }
+
+Axles CarAxles(int style) { return { kCarShapes[style].wheel, kCarShapes[style].front, kCarShapes[style].rear }; }
+
+void MakeWheels(CarMeshes& car, int style, int detail)
+{
+    const CarShape& c = kCarShapes[style];
+    CarMeshes rear;
+    for (float x : { -1.0f, 1.0f })
+    {
+        Wheel(car, x * (c.width - 0.145f), c.front, c.wheel, detail);
+        rear.dark = std::move(car.dark);
+        Wheel(rear, x * (c.width - 0.145f), c.rear, c.wheel, detail);
+        car.dark = std::move(rear.dark);
+    }
+}
 
 void MakeBoat(MeshData& hull, MeshData& sail, MeshData& rig)
 {
@@ -646,8 +662,20 @@ void Animate(Campus& c, Scene& scene, double seconds)
             {
                 m.level = level;
                 for (int i = 0; i < m.parts; ++i)
-                    if (MeshRenderer* r = scene.reg.renderers.TryGet(m.part[i])) r->mesh = c.carMeshes[m.style][level][i];
+                    if (MeshRenderer* r = scene.reg.renderers.TryGet(m.part[i])) r->mesh = c.carMeshes[m.style][level][std::min(i, 7)];
             }
+            // The wheels roll with the distance driven.
+            const Axles axles = CarAxles(m.style);
+            const float turned = 0.5f * (float)std::fmod(m.a + seconds * m.b, (double)(kTau * axles.radius) * 2.0) / axles.radius;
+            const float cy = std::cos(yaw * 0.5f), sy = std::sin(yaw * 0.5f), cp = std::cos(turned), sp = std::sin(turned);
+            for (int i = 7; i < m.parts; ++i)
+                if (Transform* t = scene.reg.transforms.TryGet(m.part[i]))
+                {
+                    const V3 hub = p + way * ((i == 7 ? axles.front : axles.rear) * grown);
+                    t->position = { hub.x, p.y + axles.radius * grown, hub.z };
+                    t->rotation = { cy * sp, sy * cp, -sy * sp, cy * cp };
+                    t->scale = { grown, grown, grown };
+                }
         }
         else if (m.kind == Campus::Mover::Boat)
         {
@@ -680,7 +708,8 @@ void Animate(Campus& c, Scene& scene, double seconds)
             scale = V3(size, size * (std::fabs(flap) < 0.22f ? 0.22f : flap), size);
         }
         const float cy = std::cos(yaw * 0.5f), sy = std::sin(yaw * 0.5f), cr = std::cos(roll * 0.5f), sr = std::sin(roll * 0.5f);
-        for (int i = 0; i < m.parts; ++i)
+        const int fixed = m.kind == Campus::Mover::Car ? std::min(m.parts, 7) : m.parts; // wheels are placed above
+        for (int i = 0; i < fixed; ++i)
             if (Transform* t = scene.reg.transforms.TryGet(m.part[i]))
             {
                 t->position = { p.x, p.y, p.z };

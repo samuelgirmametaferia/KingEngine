@@ -2028,16 +2028,47 @@ void Life(Builder& b)
         return e;
     };
 
+    Model models[2];
+    LoadModel(c.modelDirectory + "/car_hybrid.kmesh", models[0]);
+    LoadModel(c.modelDirectory + "/car_hatch.kmesh", models[1]);
     for (int style = 0; style < kCarStyles; ++style)
         for (int level = 0; level < 3; ++level)
         {
             CarMeshes car;
-            MakeCar(car, style, level);
-            const MeshData* part[7] = { &car.paint, &car.glass, &car.dark, &car.head, &car.tail, &car.rim, &car.plate };
-            for (int i = 0; i < 7; ++i) c.carMeshes[style][level][i] = mesh(*part[i]);
+            MeshData* part[8] = { &car.paint, &car.glass, &car.dark, &car.head, &car.tail, &car.rim, &car.plate, &car.wheel };
+            const Model& model = models[std::max(0, style - kCarStyles + 2)];
+            if (style >= kCarStyles - 2 && model.levels.size() == 3)
+            {
+                for (const ModelPart& piece : model.levels[(size_t)level])
+                {
+                    MeshData& to = *part[std::clamp(piece.slot - 100, 0, 6)];
+                    const uint32_t first = (uint32_t)to.v.size();
+                    to.v.insert(to.v.end(), piece.mesh.v.begin(), piece.mesh.v.end());
+                    for (uint32_t at : piece.mesh.idx) to.idx.push_back(first + at);
+                }
+                // A dark lining from the coarsest shape, so that a sight line under a sill
+                // or past a wheel never looks through a panel.
+                for (const ModelPart& piece : model.levels[2])
+                    for (size_t k = 0; piece.slot <= 101 && k + 2 < piece.mesh.idx.size(); k += 3) // paint and glass
+                    {
+                        uint32_t tri[3];
+                        for (int i = 0; i < 3; ++i)
+                        {
+                            const MeshData::Vtx& outer = piece.mesh.v[piece.mesh.idx[k + (size_t)i]];
+                            tri[i] = car.dark.Vert(outer.p - outer.n * 0.045f, outer.n * -1.0f);
+                        }
+                        car.dark.Tri(tri[0], tri[1], tri[2]);
+                    }
+            }
+            else
+                MakeCar(car, style < kCarStyles - 2 ? style : style - kCarStyles + 2, level);
+            MakeWheels(car, style, level);
+            if (car.rim.idx.empty()) // the trim is left out far away; keep the part, out of sight inside the car
+                car.rim.Box({ -0.01f, 0.6f, -0.01f }, { 0.01f, 0.62f, 0.01f }, 1);
+            for (int i = 0; i < 8; ++i) c.carMeshes[style][level][i] = mesh(*part[i]);
         }
     // Body colours as most cars on the road are painted: greys and white, a few deep colours.
-    const Look colours[8] = { { 22, { 0.62f, 0.63f, 0.62f }, 0.22f }, { 22, { 0.62f, 0.63f, 0.62f }, 0.22f }, { 22, { 0.30f, 0.31f, 0.33f }, 0.2f },
+    const Look colours[8] = { { 22, { 0.62f, 0.63f, 0.62f }, 0.22f }, { 22, { 0.40f, 0.41f, 0.42f }, 0.22f }, { 22, { 0.30f, 0.31f, 0.33f }, 0.2f },
                               { 22, { 0.09f, 0.095f, 0.10f }, 0.2f }, { 22, { 0.018f, 0.019f, 0.022f }, 0.18f }, { 22, { 0.16f, 0.022f, 0.02f }, 0.2f },
                               { 22, { 0.022f, 0.055f, 0.13f }, 0.2f }, { 22, { 0.13f, 0.16f, 0.14f }, 0.25f } };
     const Look cabin{ 22, { 0.020f, 0.028f, 0.036f }, 0.04f }, rubber{ 22, { 0.011f, 0.011f, 0.012f }, 0.85f };
@@ -2045,10 +2076,11 @@ void Life(Builder& b)
     // The shader's lamp material lights itself at dusk. Id 23 is reserved for coloured lamps.
     const Look white{ M_LAMP, { 0.75f, 0.74f, 0.70f }, 0.2f }, red{ 23, { 0.25f, 0.01f, 0.01f }, 0.2f };
     auto car = [&](Campus::Mover& m) {
-        m.style = (int)(r.F() * 3.999f);
-        if (m.style == 3 && r.F() < 0.6f) m.style = 2; // fewer vans
+        const float pick = r.F();
+        m.style = pick < 0.46f ? 4 : pick < 0.84f ? 5 : pick < 0.95f ? 2 : 3;
         const Look* looks[7] = { &colours[(int)(r.F() * 7.999f)], &cabin, &rubber, &white, &red, &alloy, &number };
         for (int i = 0; i < 7; ++i) add(m, c.carMeshes[m.style][m.level][i], *looks[i], i < 3);
+        for (int i = 0; i < 2; ++i) add(m, c.carMeshes[m.style][m.level][7], alloy, false);
     };
     c.routes = MakeRoutes();
     for (size_t k = 0; k < c.routes.size(); ++k)
@@ -2076,12 +2108,16 @@ void Life(Builder& b)
     const Look lensClear{ 22, { 0.42f, 0.44f, 0.46f }, 0.08f }, lensRed{ 22, { 0.14f, 0.008f, 0.006f }, 0.1f };
     for (const Builder::Spot& spot : b.parked)
     {
-        const int style = (int)(r.F() * 2.999f); // no parked vans
-        const Look* looks[7] = { &colours[(int)(r.F() * 7.999f)], &cabin, &rubber, &lensClear, &lensRed, &alloy, &number };
+        const int style = r.F() < 0.52f ? 4 : 5;
+        const Look* looks[7] = { &colours[(size_t)(c.parkedCars.size() * 3 + 2) % 8], &cabin, &rubber, &lensClear, &lensRed, &alloy, &number };
         const float x = spot.x + r.R(-0.12f, 0.12f), z = spot.z + r.R(-0.12f, 0.12f), yaw = std::atan2(spot.tx, spot.tz);
         for (int i = 0; i < 7; ++i)
             Detailed(b, { c.carMeshes[style][0][i], c.carMeshes[style][1][i], c.carMeshes[style][2][i] }, *looks[i], V3(x, kRoadY, z), yaw, 1.0f, 1,
                      16.0f, 45.0f, i == 0 || i == 2); // body and wheels cast; the glass is inside their outline
+        const Axles axles = CarAxles(style);
+        for (float at : { axles.front, axles.rear })
+            Detailed(b, { c.carMeshes[style][0][7], c.carMeshes[style][1][7], c.carMeshes[style][2][7] }, alloy,
+                     V3(x + spot.tx * at, kRoadY + axles.radius, z + spot.tz * at), yaw, 1.0f, 1, 16.0f, 45.0f, false);
         for (float at : { -1.45f, 0.0f, 1.45f }) b.Post(x + spot.tx * at, z + spot.tz * at, 0.95f, 0.0f, 1.7f);
         c.parkedCars.push_back({ x, z, spot.tx * CarHalfLength(style), spot.tz * CarHalfLength(style) });
     }

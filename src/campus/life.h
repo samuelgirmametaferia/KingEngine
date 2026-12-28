@@ -12,9 +12,12 @@ namespace king::campus
 constexpr float kRoadY = 0.125f; // top of the carriageway, where tyres stand
 
 // One car, split by material, in the order of Campus::carMeshes.
-struct CarMeshes { MeshData paint, glass, dark, head, tail, rim, plate; };
+struct CarMeshes { MeshData paint, glass, dark, head, tail, rim, plate, wheel; }; // wheel: the pair on one axle, about its middle
 void MakeCar(CarMeshes& car, int style, int detail); // style < kCarStyles; detail 0 near to 2 far
 float CarHalfLength(int style);
+void MakeWheels(CarMeshes& car, int style, int detail); // tyres go with the dark parts
+struct Axles { float radius, front, rear; };
+Axles CarAxles(int style);
 void MakeBoat(MeshData& hull, MeshData& sail, MeshData& rig);
 void MakeSwarm(MeshData& moths, uint32_t seed);
 void MakeGull(MeshData& body);
