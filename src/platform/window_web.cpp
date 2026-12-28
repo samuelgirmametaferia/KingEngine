@@ -19,6 +19,7 @@ namespace
 constexpr const char* kCanvas = "#canvas";
 // Keeps high-density displays from asking for more pixels than the demo needs.
 constexpr double kMaxPixels = 1920.0 * 1080.0;
+constexpr double kMinPixels = 1500.0 * 860.0;
 
 struct State
 {
@@ -126,15 +127,63 @@ EM_BOOL OnFocus(int type, const EmscriptenFocusEvent*, void*)
     return EM_FALSE;
 }
 
+// Browsers differ widely in how fast they run the same frame. When one stays under about
+// 55 frames per second, draw fewer pixels until it keeps up, unless that turns out not to help.
+double PixelBudget()
+{
+    static double budget = kMaxPixels;
+    static double last = 0.0, spent = 0.0;
+    static double previous = 0.0, previousMean = 0.0; // before the last cut
+    static bool done = false;
+    static int frames = 0, settle = 90;
+    if (done)
+        return budget;
+    const double now = emscripten_get_now();
+    const double delta = now - last;
+    last = now;
+    if (delta > 100.0) // loading, a hidden tab or a scene change
+    {
+        settle = 45;
+        frames = 0;
+        spent = 0.0;
+        return budget;
+    }
+    if (settle > 0)
+    {
+        --settle;
+        return budget;
+    }
+    spent += delta;
+    if (++frames < 60)
+        return budget;
+    const double mean = spent / frames;
+    frames = 0;
+    spent = 0.0;
+    if (previous > 0.0 && mean > previousMean * 0.94)
+    {
+        budget = previous;
+        done = true;
+    }
+    else if (mean > 18.2 && budget > kMinPixels)
+    {
+        previous = budget;
+        previousMean = mean;
+        budget = std::max(kMinPixels, budget * std::clamp(16.0 / mean, 0.7, 0.9));
+        settle = 30;
+    }
+    return budget;
+}
+
 // Matches the canvas backing store to its on-screen size. True when it changed.
 bool FitCanvas()
 {
+    const double budget = PixelBudget();
     double cssWidth = 0, cssHeight = 0;
     emscripten_get_element_css_size(kCanvas, &cssWidth, &cssHeight);
     if (cssWidth < 1 || cssHeight < 1)
         return false;
     double scale = emscripten_get_device_pixel_ratio();
-    scale = std::min(scale, std::sqrt(kMaxPixels / (cssWidth * cssHeight)));
+    scale = std::min(scale, std::sqrt(budget / (cssWidth * cssHeight)));
     const int width = std::max(1, static_cast<int>(std::lround(cssWidth * scale)));
     const int height = std::max(1, static_cast<int>(std::lround(cssHeight * scale)));
     if (width == gState.width && height == gState.height)

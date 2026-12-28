@@ -2077,7 +2077,7 @@ void Life(Builder& b)
     const Look white{ M_LAMP, { 0.75f, 0.74f, 0.70f }, 0.2f }, red{ 23, { 0.25f, 0.01f, 0.01f }, 0.2f };
     auto car = [&](Campus::Mover& m) {
         const float pick = r.F();
-        m.style = pick < 0.46f ? 4 : pick < 0.84f ? 5 : pick < 0.95f ? 2 : 3;
+        m.style = pick < 0.52f ? 4 : 5;
         const Look* looks[7] = { &colours[(int)(r.F() * 7.999f)], &cabin, &rubber, &white, &red, &alloy, &number };
         for (int i = 0; i < 7; ++i) add(m, c.carMeshes[m.style][m.level][i], *looks[i], i < 3);
         for (int i = 0; i < 2; ++i) add(m, c.carMeshes[m.style][m.level][7], alloy, false);
