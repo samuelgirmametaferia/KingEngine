@@ -1345,7 +1345,7 @@ bool NearPath(float x, float z, float reach)
 void Streets(Builder& b)
 {
     const Look white{ 22, { 0.46f, 0.46f, 0.43f }, 0.75f }, yellow{ 22, { 0.52f, 0.33f, 0.035f }, 0.75f };
-    const Look iron{ M_METAL, { 0.035f, 0.032f, 0.030f }, 0.55f }, hole{ 22, { 0.006f, 0.006f, 0.006f }, 0.9f };
+    const Look iron{ 22, { 0.060f, 0.055f, 0.050f }, 0.8f }, hole{ 22, { 0.006f, 0.006f, 0.006f }, 0.9f };
     const Look asphalt{ M_ROAD, { 0.075f, 0.074f, 0.072f }, 0.9f };
     std::vector<V3> crossings;
     Rng rng{ 77u };
@@ -1451,6 +1451,27 @@ void Streets(Builder& b)
                     m.Vert(c + V3(std::cos(a) * 0.38f, 0, std::sin(a) * 0.38f), { 0, 1, 0 });
                 }
                 for (int k = 0; k < 20; ++k) m.Tri(mid, mid + 1 + k, mid + 2 + k);
+                // The cast pattern: worn bars across the lid inside a ring, with a dark joint round it.
+                MeshData& joint = b.Static(hole, c.x, c.z);
+                auto ring = [&](MeshData& to, float inner, float outer, float up) {
+                    for (int k = 0; k < 28; ++k)
+                    {
+                        const float a0 = 6.2831853f * (float)k / 28.0f, a1 = 6.2831853f * (float)(k + 1) / 28.0f;
+                        const V3 d0(std::cos(a0), 0, std::sin(a0)), d1(std::cos(a1), 0, std::sin(a1)), y(0, up, 0);
+                        const uint32_t v0 = to.Vert(c + d0 * inner + y, { 0, 1, 0 }), v1 = to.Vert(c + d0 * outer + y, { 0, 1, 0 }),
+                                       v2 = to.Vert(c + d1 * outer + y, { 0, 1, 0 }), v3 = to.Vert(c + d1 * inner + y, { 0, 1, 0 });
+                        to.Tri(v0, v2, v1);
+                        to.Tri(v0, v3, v2);
+                    }
+                };
+                ring(joint, 0.335f, 0.35f, 0.002f);
+                for (int row = -3; row <= 3; ++row)
+                {
+                    const float o = 0.085f * (float)row, reach = std::sqrt(0.3f * 0.3f - o * o);
+                    const V3 q = V3(c.x, 0, c.z) + n * o;
+                    for (float s = -reach + (row % 2 ? 0.05f : 0.0f); s < reach - 0.05f; s += 0.13f)
+                        Strip(joint, q + t * s, q + t * std::min(s + 0.085f, reach), 0.03f, 0.139f);
+                }
             }
 
             // Zebra crossings where a footpath meets the street.
@@ -2063,8 +2084,8 @@ void Life(Builder& b)
             else
                 MakeCar(car, style < kCarStyles - 2 ? style : style - kCarStyles + 2, level);
             MakeWheels(car, style, level);
-            if (car.rim.idx.empty()) // the trim is left out far away; keep the part, out of sight inside the car
-                car.rim.Box({ -0.01f, 0.6f, -0.01f }, { 0.01f, 0.62f, 0.01f }, 1);
+            for (MeshData* p : part) // small parts are left out far away; keep a stand-in, out of sight inside the car
+                if (p->idx.empty()) p->Box({ -0.01f, 0.6f, -0.01f }, { 0.01f, 0.62f, 0.01f }, 1);
             for (int i = 0; i < 8; ++i) c.carMeshes[style][level][i] = mesh(*part[i]);
         }
     // Body colours as most cars on the road are painted: greys and white, a few deep colours.
@@ -2105,7 +2126,7 @@ void Life(Builder& b)
     }
 
     // Parked cars have their lamps off.
-    const Look lensClear{ 22, { 0.42f, 0.44f, 0.46f }, 0.08f }, lensRed{ 22, { 0.14f, 0.008f, 0.006f }, 0.1f };
+    const Look lensClear{ 22, { 0.20f, 0.215f, 0.23f }, 0.05f }, lensRed{ 22, { 0.14f, 0.008f, 0.006f }, 0.1f };
     for (const Builder::Spot& spot : b.parked)
     {
         const int style = r.F() < 0.52f ? 4 : 5;

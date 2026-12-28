@@ -817,8 +817,11 @@ static float3 ShadeSurface(int id, float3 p, float3 n, float3 tint, float rough,
             // with a crisp line between them that shows the shape of the body.
             float3 street = AmbientLight(float3(0.0f, 1.0f, 0.0f), sunDir) * 0.10f;
             float3 up = Reflection(normalize(float3(r.x, max(r.y, 0.0f) + 0.12f, r.z)), sunDir, 0.08f);
-            float trees = 0.03f + 0.16f * Noise3(float3(r.x * 7.0f + p.x * 0.13f, 2.0f, r.z * 7.0f + p.z * 0.13f));
-            env = lerp(street, up, smoothstep(trees - 0.05f, trees + 0.05f, r.y));
+            // Glass shows the outline of the trees; paint is softer and only a line of shade.
+            bool pane = s.rough < 0.06f;
+            float trees = pane ? 0.03f + 0.16f * Noise3(float3(r.x * 7.0f + p.x * 0.13f, 2.0f, r.z * 7.0f + p.z * 0.13f)) : 0.08f;
+            float soft = pane ? 0.05f : 0.16f;
+            env = lerp(street, up, smoothstep(trees - soft, trees + soft, r.y));
             float base = s.rough < 0.06f ? 0.16f : 0.07f;
             float edge = base + (1.0f - base) * fv;
             Fe = float3(edge, edge, edge);
@@ -1530,7 +1533,13 @@ static float SoftShadow(float3 wpos, float3 N, float3 L, int c)
     float sum = 0.0f;
     for (int s = 0; s < 16; ++s)
         sum += gShadowMap.SampleCmpLevelZero(gShadowSamplerLinear, float3(uv + Vogel(s, 16) * radius, (float)c), depth);
-    return sum / 16.0f;
+    // Under a tree the light comes through many small gaps. Sixteen taps miss most of
+    // them and leave blotches, so partly lit points far from their casters take more.
+    if (sum < 1.0f || sum > 15.0f || radius < 0.09f * uvPerMetre) return sum / 16.0f;
+    float more = 0.0f;
+    for (int e = 0; e < 20; ++e)
+        more += gShadowMap.SampleCmpLevelZero(gShadowSamplerLinear, float3(uv + Vogel(e, 20).yx * radius, (float)c), depth);
+    return (sum + more) / 36.0f;
 }
 
 // How far inside a cascade a point is, as a fraction of its width.

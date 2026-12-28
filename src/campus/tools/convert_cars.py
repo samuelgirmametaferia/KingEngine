@@ -92,7 +92,7 @@ def blur(a, times=1):
     return a
 
 
-def classes(car, folder):
+def classes(car, folder, front):
     raw = subprocess.run(["ffmpeg", "-loglevel", "error", "-i", os.path.join(folder, car["tex"]), "-vf", f"scale={N}:{N}",
                           "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], check=True, capture_output=True).stdout
     rgb = np.frombuffer(raw, np.uint8).reshape(N, N, 3) / 255.0
@@ -114,6 +114,9 @@ def classes(car, folder):
         lens = np.where(light > 0.5, HEAD, np.where(light > 0.33, RIM, DARK))
         lens = np.where((rgb[..., 0] > 0.22) & (rgb[..., 0] > 1.45 * rgb[..., 2]), TAIL, lens)
         hit = inside(p)
+        # One clean lens in a dark surround, without the texture's speckle.
+        edge = blur(hit.astype(float), 9) < 0.93
+        lens = np.where(edge, DARK, HEAD if front(np.mean(p, 0) / 1500) else TAIL)
         kind[hit] = lens[hit]
     # How deep each pixel lies in its material, or outside it: straight ramps, so that the
     # place where two materials meet can be found by interpolation along an edge.
@@ -187,7 +190,15 @@ class Shell:
         return (self.uv[base] * w[..., None]).sum(-2)
 
 
-def refine(shell, far, fine, coarse, texel):
+def arch_depth(p, arches):
+    """How far inside the round trim of a wheel arch each point lies, in metres."""
+    depth = np.full(p.shape[:-1], -9.0)
+    for y, z, side, radius in arches:
+        depth = np.maximum(depth, np.where(np.abs(p[..., 0]) > side, radius - np.hypot(p[..., 1] - y, p[..., 2] - z), -9.0))
+    return depth
+
+
+def refine(shell, far, fine, coarse, texel, arches=()):
     base = np.arange(len(shell.p))
     w = np.repeat(np.eye(3)[None], len(base), 0)
     for _ in range(9):
@@ -197,6 +208,8 @@ def refine(shell, far, fine, coarse, texel):
         length = np.linalg.norm(ends - p, axis=2)
         middle = (w + np.roll(w, -1, 1)) / 2
         reach = sample(far, shell.tex(b3, middle)) * texel
+        if len(arches):
+            reach = np.minimum(reach, np.abs(arch_depth(shell.at(b3, middle), arches)))
         want = length > np.clip(fine + 0.8 * np.maximum(reach - length * 0.5, 0), fine, coarse) * 1.42
         # Both sides of an edge must decide alike.
         a, b = np.round(p, 4), np.round(ends, 4)
@@ -226,9 +239,12 @@ def refine(shell, far, fine, coarse, texel):
     return base, w
 
 
-def cut(shell, fields, base, w):
+def cut(shell, fields, base, w, arches, texel):
     """Splits triangles where one material takes over from another."""
     f = sample(fields, shell.tex(np.repeat(base[:, None], 3, 1), w))
+    trim = np.clip(arch_depth(shell.at(np.repeat(base[:, None], 3, 1), w), arches) / texel, -14, 14)
+    for k in range(7):
+        f[..., k] = np.maximum(f[..., k], trim) if k == DARK else np.minimum(f[..., k], -trim)
     kind = f.argmax(2)
     out = [[] for _ in range(7)]
     same = (kind[:, 0] == kind[:, 1]) & (kind[:, 1] == kind[:, 2])
@@ -341,13 +357,26 @@ def convert(name, car, folder, out):
     for a in axles:
         lo, hi = a.min(0), a.max(0)
         print("  wheel x %.3f..%.3f  z %.3f  radius %.3f" % (lo[0], hi[0], (lo[2] + hi[2]) / 2, (hi[1] - lo[1]) / 2))
-    fields, far = classes(car, folder)
+    half = np.abs(v[faces[:, :, 0]][..., 0]).max()
+    arches = []
+    for a in axles:
+        lo, hi = a.min(0), a.max(0)
+        radius = (hi[1] - lo[1]) / 2
+        arches.append((lo[1] + radius, (lo[2] + hi[2]) / 2, 0.62 * half, 1.24 * radius))
+
+    def front(at):
+        """Whether this part of the texture is on the front half of the car."""
+        uv = t[faces[:, :, 1]].mean(1)
+        near = np.argsort(np.hypot(uv[:, 0] - at[0], 1 - uv[:, 1] - at[1]))[:6]
+        return v[faces[near][:, :, 0]][..., 2].mean() > 0
+
+    fields, far = classes(car, folder, front)
     shell = Shell(v[faces[:, :, 0]], n[faces[:, :, 2]], t[faces[:, :, 1]])
     levels = []
     for fine, coarse in ((0.024, 0.2), (0.07, 0.4), (0.25, 0.9)):
-        base, w = refine(shell, far, fine, coarse, 0.0045)
+        base, w = refine(shell, far, fine, coarse, 0.0045, arches)
         pieces = []
-        for b, x in cut(shell, fields, base, w):
+        for b, x in cut(shell, fields, base, w, arches, 0.0045):
             b3 = np.repeat(b[:, None], 3, 1)
             pieces.append([(shell.at(b3, x), shell.normal(b3, x))])
         if car["windows"]:
