@@ -444,7 +444,6 @@ def oak(models, out):
             origin = foot(bp)
 
             def shape(p):
-                p = (p - origin) * scale
                 # The trunk is drawn out above head height, and the crown goes up with it.
                 t = np.clip((p[:, 1] - 1.0) / 3.0, 0, 1)
                 crown = np.clip((p[:, 1] - 2.0) / 3.0, 0, 1)
@@ -454,9 +453,25 @@ def oak(models, out):
                 q[:, 1] = p[:, 1] + lift * t * t * (3 - 2 * t) + (deep - 1) * np.maximum(p[:, 1] - 4.0, 0)
                 return q
 
-            bp2 = shape(bp)
+            def moved(p):
+                return shape((p - origin) * scale)
+
+            def carried(p, tris):
+                # Each leaf card goes with its middle and keeps its own shape: stretched
+                # along with the crown, the hanging sprays turn into willow streaks.
+                p = (p - origin) * scale
+                label = islands_of(len(p), tris)
+                index = np.zeros(len(p), int)
+                for t, q in zip(tris, label):
+                    index[t] = q
+                middle = np.zeros((label.max() + 1, 3))
+                np.add.at(middle, index, p)
+                middle /= np.maximum(np.bincount(index, minlength=len(middle)), 1)[:, None]
+                return p + (shape(middle) - middle)[index]
+
+            bp2 = moved(bp)
             bn2 = bn.copy()
-            lpos, lnrm, ltris, lcard = cards(shape(lp), uv, lt, keep, extra, grow, np.random.default_rng(31 + variant))
+            lpos, lnrm, ltris, lcard = cards(carried(lp, lt), uv, lt, keep, extra, grow, np.random.default_rng(31 + variant))
             cloud = surface_points(bp2, bt)
             (lpos, lnrm, ltris, lcard), twigs, loose, dropped = attach(lpos, lnrm, ltris, lcard, cloud, grow, radius,
                                                                       np.random.default_rng(7 + variant))

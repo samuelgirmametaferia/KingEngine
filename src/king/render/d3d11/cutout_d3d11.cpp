@@ -242,7 +242,7 @@ void CutoutD3D11::SetAtlas(ID3D11Device* d, const std::string& path)
 
 void CutoutD3D11::SetWind(ID3D11DeviceContext* ctx, float seconds, float strength)
 {
-    constexpr float kShadowRate = 12.0f;
+    constexpr float kShadowRate = 10.0f;
     mWindStep = strength > 0.0f ? (uint32_t)(seconds * kShadowRate) : 0u;
     const float live[4] = { seconds, strength, mSeconds < 0.0f ? seconds : mSeconds, 0.0f };
     mSeconds = seconds;

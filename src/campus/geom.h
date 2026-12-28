@@ -203,11 +203,14 @@ struct MeshData
     {
         using namespace shading;
         const uint32_t base = (uint32_t)v.size();
+        V3 a(0, 0, 0);
         for (size_t i = 0; i < pts.size(); ++i)
         {
             const V3 d = normalize(pts[i + 1 < pts.size() ? i + 1 : i] - pts[i > 0 ? i - 1 : 0]);
-            const V3 ref = std::fabs(d.y) < 0.95f ? V3(0, 1, 0) : V3(1, 0, 0);
-            const V3 a = normalize(cross(ref, d));
+            // Each ring is turned as little as possible from the last, so a coil never twists.
+            V3 side = a - d * dot(a, d);
+            if (dot(side, side) < 1e-6f) side = cross(std::fabs(d.y) < 0.95f ? V3(0, 1, 0) : V3(1, 0, 0), d);
+            a = normalize(side);
             const V3 b = cross(d, a);
             for (int s = 0; s <= sides; ++s)
             {

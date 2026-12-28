@@ -2134,7 +2134,7 @@ void RenderSystemD3D11::RenderGeometryPass(
 
         // Most of the scene stands still, so a map drawn from the same matrix and the
         // same casters is still right. When only something moving has changed, the
-        // wider cascades catch up every second or fourth frame, where it cannot be seen.
+        // wider cascades catch up every fourth or eighth frame, where it cannot be seen.
         uint32_t keep = 0;
         if (settings.cinematic)
         {
@@ -2169,7 +2169,7 @@ void RenderSystemD3D11::RenderGeometryPass(
                     now.casters = mix(now.casters, &step, sizeof(step));
                 }
                 const bool due = now.view != mShadowDrawn[c].view ||
-                                 (now.casters != mShadowDrawn[c].casters && mShadowFrame % (1u << c) == 0);
+                                 (now.casters != mShadowDrawn[c].casters && mShadowFrame % (c == 0 ? 1u : 2u << c) == 0);
                 if (due)
                     mShadowDrawn[c] = now;
                 else

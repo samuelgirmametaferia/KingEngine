@@ -1697,7 +1697,7 @@ void Planting(Builder& b)
     // leans a little its own way.
     Rng own{ 913u };
     auto vary = [&](size_t first) {
-        const float wide = own.R(0.88f, 1.12f), tall = own.R(0.90f, 1.16f), lean = own.R(0.0f, 0.07f), way = own.R(0.0f, 6.28f);
+        const float wide = own.R(0.92f, 1.10f), tall = own.R(0.95f, 1.10f), lean = own.R(0.0f, 0.07f), way = own.R(0.0f, 6.28f);
         const float ax = std::cos(way) * std::sin(lean * 0.5f), az = std::sin(way) * std::sin(lean * 0.5f), aw = std::cos(lean * 0.5f);
         for (size_t i = first; i < b.campus.entities.size(); ++i)
         {
@@ -2372,11 +2372,11 @@ void Campus::Update(Scene& scene, const Float3& camera, double seconds)
         {
             // The ranges hold those of CardKeep in campus.hlsl; the level that covers
             // most of the pixels casts the shadow.
-            const bool shown = item.fade == 0 ? d < 35.5f : item.fade == 1 ? d > 26.5f && d < 92.5f : d > 75.5f;
+            const bool shown = item.fade == 0 ? d < 30.5f : item.fade == 1 ? d > 21.5f && d < 76.5f : d > 59.5f;
             if (MeshRenderer* r = scene.reg.renderers.TryGet(item.entity))
             {
                 r->mesh = shown ? item.mesh[0] : kInvalidEntity;
-                r->castsShadows = item.fade == (d < 31.0f ? 0 : d < 84.0f ? 1 : 2);
+                r->castsShadows = item.fade == (d < 26.0f ? 0 : d < 68.0f ? 1 : 2);
             }
             continue;
         }

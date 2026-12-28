@@ -1153,8 +1153,6 @@ static float3 WindFlutter(float3 w, float3 origin, float t)
 {
     float p = dot(w, float3(11.0f, 7.0f, 13.0f));
     float amp = 0.008f * smoothstep(0.2f, 1.6f, w.y - origin.y) * gWindStrength;
-    // Far off, a leaf's own movement is under a pixel and only makes it sparkle.
-    amp *= 1.0f - smoothstep(18.0f, 34.0f, length(w - gCameraPos));
     return float3(sin(t * 4.3f + p), sin(t * 5.6f + p * 1.3f), sin(t * 3.7f + p * 0.7f)) * amp;
 }
 
@@ -1258,11 +1256,13 @@ static float4 CardRest(CardIn v)
     return w;
 }
 
-static float4 CardPosition(CardIn v, float t)
+// `flutter` scales the leaves' own movement. Nothing here may read the camera: the
+// shadow pass runs without one.
+static float4 CardPosition(CardIn v, float t, float flutter)
 {
     float4 w = CardRest(v);
     // A card's light is never zero; zero marks wood, which only sways.
-    w.xyz += WindSway(w.xyz, v.iRow3.xyz, t) + (v.card.z > 0.0f ? WindFlutter(w.xyz, v.iRow3.xyz, t) : float3(0.0f, 0.0f, 0.0f));
+    w.xyz += WindSway(w.xyz, v.iRow3.xyz, t) + (v.card.z > 0.0f ? WindFlutter(w.xyz, v.iRow3.xyz, t) * flutter : float3(0.0f, 0.0f, 0.0f));
     return w;
 }
 
@@ -1275,8 +1275,8 @@ static float2 CardKeep(float level, float3 origin)
     if (level < 0.1f || level > 0.9f) return float2(0.0f, 1.0f);
     float2 to = float2(origin.x - gCameraPos.x, origin.z - gCameraPos.z);
     float d = sqrt(dot(to, to) + gCameraPos.y * gCameraPos.y * 0.25f);
-    float mid = smoothstep(27.0f, 35.0f, d);
-    float far = smoothstep(76.0f, 92.0f, d);
+    float mid = smoothstep(22.0f, 30.0f, d);
+    float far = smoothstep(60.0f, 76.0f, d);
     if (level < 0.4f) return float2(0.0f, 1.0f - mid);
     if (level < 0.6f) return float2(1.0f - mid, 1.0f - far);
     return float2(1.0f - far, 1.0f);
@@ -1285,8 +1285,10 @@ static float2 CardKeep(float level, float3 origin)
 CardOut VSCardMain(CardIn v)
 {
     CardOut o;
-    float4 wpos = CardPosition(v, gWindTime);
-    o.wprev = CardPosition(v, gWindPrevTime).xyz;
+    // Far off, a leaf's own movement is under a pixel and only makes it sparkle.
+    float flutter = 1.0f - smoothstep(18.0f, 34.0f, length(CardRest(v).xyz - gCameraPos));
+    float4 wpos = CardPosition(v, gWindTime, flutter);
+    o.wprev = CardPosition(v, gWindPrevTime, flutter).xyz;
     o.pos = mul(wpos, gViewProj);
     o.wpos = wpos.xyz;
     float4 ln = float4(v.nrm, 0.0f);
@@ -1304,12 +1306,12 @@ CardOut VSCardMain(CardIn v)
     return o;
 }
 
-// The rippled, half size reflection does without two leaf cards in five: a third of
+// The rippled, half size reflection does without three leaf cards in four: most of
 // its cost, and the crowns read the same in the water.
 CardOut VSCardMirrored(CardIn v)
 {
     CardOut o = VSCardMain(v);
-    if (v.card.z > 0.0f && frac(v.card.w * 31.7f) < 0.4f) o.pos = float4(0.0f, 0.0f, -1.0f, 1.0f);
+    if (v.card.z > 0.0f && frac(v.card.w * 31.7f) < 0.75f) o.pos = float4(0.0f, 0.0f, -1.0f, 1.0f);
     return o;
 }
 
@@ -1323,8 +1325,11 @@ struct CardShadowOut
 CardShadowOut VSCardShadow(CardIn v)
 {
     CardShadowOut o;
-    o.pos = mul(CardPosition(v, gWindTime), gShadowViewProj);
+    o.pos = mul(CardPosition(v, gWindTime, 1.0f), gShadowViewProj);
     o.leaf = v.card.z;
+    // Shadows do with fewer leaves than the eye, above all from the detailed level.
+    if (v.card.z > 0.0f && v.card.w < 0.99f && frac(v.card.w * 19.9f) < (v.rm.y < 0.4f ? 0.65f : 0.5f))
+        o.pos = float4(0.0f, 0.0f, -1.0f, 1.0f);
     o.uv = v.card.xy;
     return o;
 }
@@ -1701,6 +1706,10 @@ float4 PSMain(VSOut i) : SV_TARGET
         float grazing = saturate(1.0f - abs(gCameraPos.y - i.wpos.y) / dist * 4.0f);
         float lod = 0.45f + river * 0.9f + grazing * 0.3f + saturate(dist / 250.0f);
         float2 smear = float2(0.0f, gScreen.w * (0.9f + river * 3.6f + grazing * 0.8f));
+        // Leaves and limbs against the sky break into single bright and dark pixels
+        // that jump as the camera moves, so where they are mirrored read a coarser level.
+        float foliage = saturate((1.0f - gReflectionMap.SampleLevel(gClampSampler, uv, 4.0f).a) * 3.0f);
+        lod += 1.6f * foliage;
         for (int k = -2; k <= 2; ++k)
         {
             float3 tap = gReflectionMap.SampleLevel(gClampSampler, uv + smear * (float)k, lod).rgb;
@@ -1849,7 +1858,8 @@ float4 PSCardReflect(CardOut i) : SV_TARGET
     if ((i.flags & 1u) != 0u) shadow = ShadowCoarse(i.wpos + N * 0.12f);
     float3 c = ShadeSurface(wood ? M_LIMB : M_CARD, i.wpos, N, color, wood ? 0.92f : i.rm.x, gCameraPos, sunDir, shadow, float3(0.0f, 0.0f, 0.0f), 0.0f,
                             float3(1.0f, 1.0f, 1.0f));
-    return float4(c, 1.0f);
+    // Alpha 0 tells the water this is foliage.
+    return float4(c, 0.0f);
 }
 
 struct PSOut
