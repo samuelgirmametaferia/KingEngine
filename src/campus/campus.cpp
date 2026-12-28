@@ -1054,7 +1054,7 @@ void FarCity(Builder& b)
                     for (int i = 0; i < 5; ++i)
                     {
                         const float tx = px + r.R(-16.0f, 16.0f), tz = pz + r.R(-12.0f, 12.0f), s = r.R(3.0f, 5.5f);
-                        b.Static(crown, tx, tz).SmoothLathe({ tx, 0, tz }, { { 0.3f, s * 0.3f }, { s, s * 0.9f }, { s * 0.85f, s * 1.5f }, { 0.0f, s * 2.0f } }, 7);
+                        b.Static(crown, tx, tz).SmoothLathe({ tx, 0, tz }, { { 0.3f, s * 0.3f }, { s, s * 1.1f }, { 0.0f, s * 2.0f } }, 5);
                     }
                     continue;
                 }
@@ -1409,7 +1409,7 @@ void Streets(Builder& b)
                         const V3 back = c + n * (side * 1.34f);
                         Kerb(b.Static(kGranite, back.x, back.z), back - t * 2.9f, back + t * 2.9f);
                     }
-                    if (blocked || rng.F() > 0.62f) continue;
+                    if (blocked || rng.F() > 0.5f) continue;
                     // Cars face the way the traffic beside them runs.
                     const float facing = r.oneWay ? 1.0f : -side;
                     b.parked.push_back({ c.x, c.z, t.x * facing, t.z * facing });
@@ -2081,7 +2081,7 @@ void Life(Builder& b)
         const float x = spot.x + r.R(-0.12f, 0.12f), z = spot.z + r.R(-0.12f, 0.12f), yaw = std::atan2(spot.tx, spot.tz);
         for (int i = 0; i < 7; ++i)
             Detailed(b, { c.carMeshes[style][0][i], c.carMeshes[style][1][i], c.carMeshes[style][2][i] }, *looks[i], V3(x, kRoadY, z), yaw, 1.0f, 1,
-                     28.0f, 85.0f, i < 3);
+                     16.0f, 45.0f, i == 0 || i == 2); // body and wheels cast; the glass is inside their outline
         for (float at : { -1.45f, 0.0f, 1.45f }) b.Post(x + spot.tx * at, z + spot.tz * at, 0.95f, 0.0f, 1.7f);
     }
 

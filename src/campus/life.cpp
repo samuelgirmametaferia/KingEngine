@@ -479,7 +479,7 @@ void Animate(Campus& c, Scene& scene, double seconds)
                 for (float at : { -1.45f, 0.0f, 1.45f }) c.traffic.push_back({ p.x + way.x * at, p.z + way.z * at, 0.95f, 0.0f, 1.7f });
             // Detail follows the eye, with a margin so it does not flicker at a boundary.
             const float dx = p.x - c.eye.x, dz = p.z - c.eye.z, d = std::sqrt(dx * dx + dz * dz);
-            const int level = d < 28.0f ? 0 : d < 31.0f ? std::min(m.level, 1) : d < 85.0f ? 1 : d < 92.0f ? std::max(1, m.level) : 2;
+            const int level = d < 16.0f ? 0 : d < 19.0f ? std::min(m.level, 1) : d < 45.0f ? 1 : d < 52.0f ? std::max(1, m.level) : 2;
             if (level != m.level)
             {
                 m.level = level;
