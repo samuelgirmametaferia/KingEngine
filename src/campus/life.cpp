@@ -154,6 +154,14 @@ void Wheel(CarMeshes& car, float x, float z, float r, int detail)
         car.dark.v[k].n = normalize(radial * (1.0f - std::fabs(out) * 0.6f) + V3(out, 0, 0));
     }
     const V3 face = hub + V3(side * 0.085f, 0, 0);
+    // The wall of the recess, from the wheel's face out to the lip of the tyre.
+    for (int i = 0; i < around; ++i)
+    {
+        const float a = kTau * (float)i / around, b = kTau * (float)(i + 1) / around;
+        const V3 u(0, std::sin(a) * r * 0.68f, std::cos(a) * r * 0.68f), w(0, std::sin(b) * r * 0.68f, std::cos(b) * r * 0.68f);
+        const V3 lip = hub + V3(side * 0.11f, 0, 0);
+        car.dark.Quad(face + u, lip + u, lip + w, face + w, normalize(V3(0, 0, 0) - u - w));
+    }
     Disc(car.dark, face, side, 0.0f, r * 0.68f, around);
     Disc(car.dark, hub - V3(side * 0.11f, 0, 0), -side, 0.0f, r * 0.68f, around);
     const V3 front = face + V3(side * 0.02f, 0, 0);
@@ -375,7 +383,9 @@ void MakeCar(CarMeshes& car, int style, int detail)
         for (float z : { c.pillar + 0.16f, last + 0.2f })
         {
             const V3 p = skinAt(z, top(z) - 0.15f);
-            car.rim.Tube({ p + V3(s * 0.012f, 0, -0.07f), p + V3(s * 0.016f, 0, 0.07f) }, { 0.014f, 0.014f }, 5);
+            // Its ends taper shut, so it cannot be seen into.
+            car.rim.Tube({ p + V3(s * 0.012f, 0, -0.085f), p + V3(s * 0.012f, 0, -0.07f), p + V3(s * 0.016f, 0, 0.07f), p + V3(s * 0.016f, 0, 0.085f) },
+                         { 0.001f, 0.014f, 0.014f, 0.001f }, 5);
         }
     }
 
