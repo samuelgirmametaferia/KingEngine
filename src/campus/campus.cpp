@@ -1317,6 +1317,17 @@ void Strip(MeshData& m, V3 a, V3 c, float width, float y)
     m.Quad(a - side + up, c - side + up, c + side + up, a + side + up, { 0, 1, 0 });
 }
 
+// A closed granite upstand from a to c, standing on the road.
+void Kerb(MeshData& m, V3 a, V3 c)
+{
+    const V3 t = normalize(c - a), side(-t.z * 0.09f, 0, t.x * 0.09f), up(0, 0.22f, 0);
+    m.Quad(a - side + up, c - side + up, c + side + up, a + side + up, { 0, 1, 0 });
+    m.Quad(a - side, c - side, c - side + up, a - side + up, normalize(side * -1.0f));
+    m.Quad(a + side, c + side, c + side + up, a + side + up, normalize(side));
+    m.Quad(a - side, a + side, a + side + up, a - side + up, t * -1.0f);
+    m.Quad(c - side, c + side, c + side + up, c - side + up, t);
+}
+
 bool NearPath(float x, float z, float reach)
 {
     for (const survey::Path& p : survey::paths)
@@ -1396,7 +1407,7 @@ void Streets(Builder& b)
                         Strip(b.Static(white, c.x, c.z), c - t * 2.9f - n * (side * 1.15f), c - t * 2.9f + n * (side * 1.15f), 0.1f, 0.135f);
                         // Kerb behind the bay.
                         const V3 back = c + n * (side * 1.34f);
-                        b.Static(kGranite, back.x, back.z).Tube({ back - t * 2.9f + V3(0, 0.12f, 0), back + t * 2.9f + V3(0, 0.12f, 0) }, { 0.1f, 0.1f }, 4);
+                        Kerb(b.Static(kGranite, back.x, back.z), back - t * 2.9f, back + t * 2.9f);
                     }
                     if (blocked || rng.F() > 0.62f) continue;
                     // Cars face the way the traffic beside them runs.
@@ -1409,13 +1420,7 @@ void Streets(Builder& b)
         // Kerbs: a granite upstand along both edges.
         for (float s : { -1.0f, 1.0f })
             Along(line, s * (half + 0.08f), 0, 0, [&](V3 a, V3 c) {
-                const V3 t = normalize(c - a), side(-t.z * 0.09f, 0, t.x * 0.09f), up(0, 0.22f, 0);
-                MeshData& m = b.Static(kGranite, a.x, a.z);
-                m.Quad(a - side + up, c - side + up, c + side + up, a + side + up, { 0, 1, 0 });
-                m.Quad(a - side, c - side, c - side + up, a - side + up, normalize(side * -1.0f));
-                m.Quad(a + side, c + side, c + side + up, a + side + up, normalize(side));
-                m.Quad(a - side, a + side, a + side + up, a - side + up, t * -1.0f);
-                m.Quad(c - side, c + side, c + side + up, c - side + up, t);
+                Kerb(b.Static(kGranite, a.x, a.z), a, c);
             }, &b.bays);
 
         // Drain grates by the kerb and covers in the lanes.

@@ -139,6 +139,7 @@ void Wheel(CarMeshes& car, float x, float z, float r, int detail)
     }
     const V3 face = hub + V3(side * 0.085f, 0, 0);
     Disc(car.dark, face, side, 0.0f, r * 0.68f, around);
+    Disc(car.dark, hub - V3(side * 0.11f, 0, 0), -side, 0.0f, r * 0.68f, around);
     const V3 front = face + V3(side * 0.02f, 0, 0);
     Disc(car.rim, front, side, r * 0.58f, r * 0.69f, around);
     Disc(car.rim, front + V3(side * 0.008f, 0, 0), side, 0.0f, r * 0.19f, detail == 0 ? 12 : 6);
@@ -196,9 +197,9 @@ void MakeCar(CarMeshes& car, int style, int detail)
                               { s * w * 0.975f, max(y1 - 0.11f, mid + 0.02f), z } });
             shoulder.push_back({ flank.back().back(), { s * w * 0.93f, y1 - 0.025f, z }, { s * w * 0.62f, y1 + 0.015f, z },
                                  { 0, y1 + 0.035f, z } });
-            sill.push_back({ flank.back().front(), { s * w * 0.7f, min(y0, 0.30f), z } });
+            sill.push_back({ flank.back().front(), { s * w * 0.7f, min(y0, 0.30f), z }, { 0, min(y0, 0.30f), z } });
         }
-        Loft(car.paint, flank, { 0, 0.6f, 0 });
+        Loft(car.paint, flank, { 0, 1.1f, 0 }); // seen from high, so the lip over an arch faces down
         Loft(car.paint, shoulder, { 0, 0.3f, 0 });
         Loft(car.dark, sill, { 0, 0.8f, 0 });
         // Close the nose and the tail.
@@ -208,7 +209,7 @@ void MakeCar(CarMeshes& car, int style, int detail)
             const V3 n(0, 0, end > 0 ? 1.0f : -1.0f), hubline(0, 0.55f, at[i]);
             std::vector<V3> ring(flank[i]);
             ring.insert(ring.end(), shoulder[i].begin() + 1, shoulder[i].end());
-            ring.insert(ring.begin(), { 0, ring.front().y, at[i] });
+            ring.insert(ring.begin(), { sill[i][2], sill[i][1] });
             for (size_t k = 0; k + 1 < ring.size(); ++k)
             {
                 const uint32_t a = car.paint.Vert(hubline, n);
@@ -262,7 +263,7 @@ void MakeCar(CarMeshes& car, int style, int detail)
     }
 
     // Floor and wheel wells, so nothing is seen through the arches.
-    car.dark.Box({ -W * 0.6f, 0.26f, -L + 0.3f }, { W * 0.6f, R * 2.0f + 0.05f, L - 0.3f }, 63);
+    car.dark.Box({ -W + 0.25f, 0.26f, -L + 0.3f }, { W - 0.25f, R * 2.0f + 0.05f, L - 0.3f }, 63);
     for (float x : { -1.0f, 1.0f })
         for (float z : { c.front, c.rear }) Wheel(car, x * (W - 0.145f), z, R, detail);
 
