@@ -112,6 +112,21 @@ void Disc(MeshData& m, V3 centre, float side, float inner, float outer, int segm
     }
 }
 
+// Gives every triangle from `first` on an inner face, set just inside so that from
+// outside only the outer one is met.
+void Line(MeshData& m, size_t first)
+{
+    for (size_t k = first, end = m.idx.size(); k + 2 < end; k += 3)
+    {
+        const uint32_t tri[3] = { m.idx[k], m.idx[k + 2], m.idx[k + 1] };
+        for (uint32_t i : tri)
+        {
+            const auto outer = m.v[i];
+            m.idx.push_back(m.Vert(outer.p - outer.n * 0.006f, outer.n * -1.0f));
+        }
+    }
+}
+
 void Wheel(CarMeshes& car, float x, float z, float r, int detail)
 {
     const float side = x < 0 ? -1.0f : 1.0f;
@@ -187,6 +202,7 @@ void MakeCar(CarMeshes& car, int style, int detail)
         return y;
     };
 
+    const size_t paintFrom = car.paint.idx.size(), darkFrom = car.dark.idx.size();
     for (float s : { -1.0f, 1.0f })
     {
         std::vector<std::vector<V3>> flank, shoulder, sill;
@@ -219,6 +235,10 @@ void MakeCar(CarMeshes& car, int style, int detail)
             }
         }
     }
+
+    // Line the body, so a sight line past a wheel or along a seam never looks through a panel.
+    Line(car.paint, paintFrom);
+    Line(car.dark, darkFrom);
 
     // Greenhouse: glass all round under a painted roof, held by thin pillars.
     struct Station { float z, h; };
