@@ -158,6 +158,8 @@ struct Campus
     std::vector<Route> routes;
     std::vector<Mover> movers;
     Entity carMeshes[kCarStyles][3][7] = {}; // by body shape, detail and material
+    // Position and half length along its heading of each car: the ground is shaded under them.
+    std::vector<std::array<float, 4>> parkedCars, underCars;
     Float3 eye{};                            // where the camera was last seen
     double clock = 0;
     bool night = false;

@@ -33,6 +33,8 @@ struct FrameData
     float lampPos[CinematicSettings::kMaxLamps][4];
     float lampRgb[CinematicSettings::kMaxLamps][4];
     float stars[4];
+    float cars[CinematicSettings::kMaxCars][4];
+    float carCount[4];
 };
 static_assert(sizeof(FrameData) % 16 == 0, "FrameData must be 16-byte aligned");
 
@@ -602,6 +604,8 @@ void CinematicD3D11::Render(RenderDeviceD3D11& device, const CinematicSettings& 
         Set4(f.lampRgb[i], l.color[0], l.color[1], l.color[2], 0.0f);
     }
     Set4(f.stars, s.siderealTime, 0.0f, 0.0f, 0.0f);
+    std::memcpy(f.cars, s.cars, sizeof(f.cars));
+    Set4(f.carCount, static_cast<float>(s.carCount), 0.0f, 0.0f, 0.0f);
     Update(ctx, mFrameCB, f);
 
     ctx->PSSetConstantBuffers(5, 1, &mFrameCB);

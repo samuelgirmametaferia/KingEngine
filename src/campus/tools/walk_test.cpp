@@ -117,6 +117,26 @@ void Check(const Campus& c, V from, V to)
     if (InSurveyedBuilding(to.x, to.z)) Fail(to, -1, "inside a building");
 }
 
+// A back face with a front face a few centimetres behind it is the lining of a thin
+// shell showing at a crease, not a hole: the renderer culls it and draws the other.
+bool FrontBehind(V eye, V d, float from)
+{
+    const V p = eye + d * from;
+    const auto it = gGrid.find(CellKey((int)std::floor(p.x / kCell), (int)std::floor(p.z / kCell)));
+    if (it == gGrid.end()) return false;
+    for (int k : it->second)
+    {
+        const Tri& t = gTris[k];
+        const V e1 = t.b - t.a, e2 = t.c - t.a, h = Cross(d, e2);
+        const float det = Dot(e1, h);
+        if (std::fabs(det) < 1e-9f || Dot(Cross(e1, e2), d) < 0) continue;
+        const V s = eye - t.a, q = Cross(s, e1);
+        const float u = Dot(s, h) / det, v = Dot(d, q) / det, w = Dot(e2, q) / det;
+        if (u >= 0 && v >= 0 && u + v <= 1 && w > from - 0.001f && w < from + 0.03f) return true;
+    }
+    return false;
+}
+
 // Looks around from a spot. Seeing the back of a surface first means there is a hole.
 void Look(V eye)
 {
@@ -149,7 +169,8 @@ void Look(V eye)
         if (hit < 0 || gTris[hit].material == 10 || gTris[hit].material == 8 || gTris[hit].material == 12) continue; // leaf cards and open tube ends
         const Tri& t = gTris[hit];
         // Front faces wind so that cross(b - a, c - a) points into the surface.
-        if (Dot(Cross(t.b - t.a, t.c - t.a), d) < 0) Fail(eye + d * best, 100 + t.material, "sees the back of a surface");
+        if (Dot(Cross(t.b - t.a, t.c - t.a), d) < 0 && !FrontBehind(eye, d, best))
+            Fail(eye + d * best, 100 + t.material, "sees the back of a surface");
     }
 }
 

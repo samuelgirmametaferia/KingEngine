@@ -281,9 +281,14 @@ static float3 RiverNormal(float3 p, float fw)
     float a = Noise3(float3(p.x * 0.13f, 0.0f, p.z * 0.13f)) * 9.0f + Noise3(float3(p.x * 0.61f, 2.0f, p.z * 0.61f)) * 3.0f;
     float b = Noise3(float3(p.x * 0.37f + 9.0f, 0.0f, p.z * 0.37f)) * 8.0f + Noise3(float3(p.x * 1.10f, 6.0f, p.z * 1.10f)) * 2.5f;
     float gust = 0.35f + 0.85f * smoothstep(0.35f, 0.65f, Noise3(float3(p.x * 0.012f + WaterTime() * 0.03f, 4.0f, p.z * 0.035f)));
-    float3 g = Wave(p, 0.55f, 0.835f, 7.3f, 0.045f, a, fw) + Wave(p, 0.91f, 0.41f, 4.1f, 0.055f, b, fw)
+    float3 g = Wave(p, 0.55f, 0.835f, 7.3f, 0.026f, a, fw) + Wave(p, 0.91f, 0.41f, 4.1f, 0.038f, b, fw)
              + Wave(p, 0.17f, 0.985f, 2.3f, 0.065f, a * 1.7f, fw) + Wave(p, 0.80f, -0.60f, 1.37f, 0.055f, b * 1.6f, fw)
-             + Wave(p, -0.30f, 0.954f, 0.83f, 0.050f, a * 2.6f, fw) + Wave(p, 0.99f, 0.14f, 0.47f, 0.040f, b * 2.9f, fw);
+             + Wave(p, -0.30f, 0.954f, 0.83f, 0.062f, a * 2.6f, fw) + Wave(p, 0.99f, 0.14f, 0.47f, 0.055f, b * 2.9f, fw);
+    // Fine chop from two more noise slopes, which have no rows to line up in.
+    float fine = saturate(1.6f - fw * 3.5f) * 0.11f;
+    float3 q = float3(p.x * 2.6f + WaterTime() * 0.7f, 0.0f, p.z * 2.6f + WaterTime() * 1.1f);
+    float c = Noise3(q);
+    g = g + float3((Noise3(q + float3(0.4f, 0.0f, 0.0f)) - c) * fine, 0.0f, (Noise3(q + float3(0.0f, 0.0f, 0.4f)) - c) * fine);
     return normalize(float3(-g.x * gust, 1.0f, -g.z * gust));
 }
 
@@ -485,6 +490,10 @@ static Surf MakeSurface(int id, float3 p, float3 n, float3 tint, float rough, fl
         s.albedo = s.albedo * (1.0f - 0.5f * joint * (1.0f - PbrAmount()));
         s.normal = Bump(p, n, 14.0f, 0.25f, fw);
         s.rough = id == M_PAVER ? 0.86f : 0.78f; // dry stone: no mirror at grazing angles
+        // The river keeps the foot of its wall dark with damp and weed.
+        float wet = 1.0f - smoothstep(RIVER_Y + 0.5f, RIVER_Y + 0.95f, p.y + (blot - 0.5f) * 0.4f);
+        s.albedo = s.albedo * lerp(float3(1.0f, 1.0f, 1.0f), float3(0.11f, 0.13f, 0.09f), wet);
+        if (p.y < 0.36f && p.z < -170.0f) s.albedo = s.albedo * float3(0.62f, 0.62f, 0.64f); // weathered river wall
     }
     else if (id == M_BARK)
     {
@@ -552,8 +561,10 @@ static Surf MakeSurface(int id, float3 p, float3 n, float3 tint, float rough, fl
         // Older repairs in darker patches, and tar sealed cracks that wander only here
         // and there, so no mark comes round again with the texture.
         s.albedo = s.albedo * (1.0f - 0.22f * smoothstep(0.62f, 0.64f, Fbm4(float3(p.x * 0.09f, 3.0f, p.z * 0.35f))));
-        float crack = LineAA(abs(Fbm4(float3(p.x * 0.45f, 7.0f, p.z * 0.45f)) - 0.5f), 0.004f, fw * 0.2f);
-        s.albedo = s.albedo * (1.0f - 0.55f * crack * smoothstep(0.52f, 0.7f, Fbm4(float3(p.x * 0.07f, 11.0f, p.z * 0.07f))));
+        float crack = LineAA(abs(Fbm4(float3(p.x * 0.45f, 7.0f, p.z * 0.45f)) - 0.5f), 0.0018f, fw * 0.2f);
+        float run = smoothstep(0.52f, 0.7f, Fbm4(float3(p.x * 0.07f, 11.0f, p.z * 0.07f)));
+        run *= smoothstep(0.45f, 0.62f, Noise3(float3(p.x * 0.9f, 5.0f, p.z * 0.9f))); // no closed loops
+        s.albedo = s.albedo * (1.0f - 0.35f * crack * run);
         s.rough = 0.9f;
     }
     else if (id == M_ROOF)
@@ -711,6 +722,7 @@ static float3 SkyColor(float3 d, float3 sunDir);
 static float3 Haze(float3 c, float3 p, float3 cam, float3 sunDir);
 static float PixelAO();
 #ifndef CAMPUS_CPU
+static float UnderCars(float3 p, float3 n);
 static void PbrApply(int id, float3 p, float3 n, float fw, inout Surf s);
 #endif
 #endif
@@ -734,6 +746,11 @@ static float3 ShadeSurface(int id, float3 p, float3 n, float3 tint, float rough,
     // The analytic and screen space estimates overlap, so take the stronger one
     // rather than multiplying them into black corners.
     float ao = s.ao * min(lerp(1.0f, ContactAO(p, n), 0.75f), lerp(1.0f, screenAo, 0.9f));
+#ifndef CAMPUS_CPU
+    float underCar = UnderCars(p, n);
+    ao *= underCar;
+    shadow *= lerp(1.0f, underCar, 0.45f);
+#endif
     float3 L = KeyDir(sunDir);
     float3 key = KeyColor(sunDir);
     float ndl = saturate(dot(N, L));
@@ -794,6 +811,19 @@ static float3 ShadeSurface(int id, float3 p, float3 n, float3 tint, float rough,
         // Looking down into the river shows its dark body; the far water mirrors.
         if (id == M_WATER && p.y < -0.5f) Fe = float3(0.035f, 0.035f, 0.035f) + float3(0.93f, 0.93f, 0.93f) * pow(1.0f - ndv, 4.0f);
         float strength = id == M_GLASS || id == M_WATER ? 1.0f : gloss;
+        if (id == M_PAINT && s.rough < 0.32f)
+        {
+            // Lacquer and car glass mirror the sky above and the darker street below,
+            // with a crisp line between them that shows the shape of the body.
+            float3 street = AmbientLight(float3(0.0f, 1.0f, 0.0f), sunDir) * 0.10f;
+            float3 up = Reflection(normalize(float3(r.x, max(r.y, 0.0f) + 0.12f, r.z)), sunDir, 0.08f);
+            float trees = 0.03f + 0.16f * Noise3(float3(r.x * 7.0f + p.x * 0.13f, 2.0f, r.z * 7.0f + p.z * 0.13f));
+            env = lerp(street, up, smoothstep(trees - 0.05f, trees + 0.05f, r.y));
+            float base = s.rough < 0.06f ? 0.16f : 0.07f;
+            float edge = base + (1.0f - base) * fv;
+            Fe = float3(edge, edge, edge);
+            strength = 1.0f;
+        }
         color = color * (float3(1.0f, 1.0f, 1.0f) - Fe * strength) + env * Fe * (strength * (id == M_WATER ? 1.0f : ao));
     }
 
@@ -906,6 +936,8 @@ cbuffer FrameCB : register(b5)
     float4 gLampPos[24];
     float4 gLampRgb[24];
     float4 gStars;    // x local sidereal time in radians
+    float4 gCars[32]; // xz position, zw half length along the heading
+    float4 gCarCount;
 };
 
 Texture2D<float4> gReflectionMap : register(t10); // mirrored view, with mips
@@ -918,6 +950,30 @@ SamplerState gClampSampler : register(s7);
 static float gPixelOcclusion = 1.0f;
 static float PixelAO() { return gPixelOcclusion; }
 static float WaterTime() { return gEye.w; }
+
+// Skylight cannot get under a car: a soft pool of shade beneath each one, darkest
+// where the tyres meet the road.
+static float UnderCars(float3 p, float3 n)
+{
+    if (p.y > 0.2f || n.y < 0.7f) return 1.0f;
+    float occ = 0.0f;
+    int count = (int)gCarCount.x;
+    for (int i = 0; i < count; ++i)
+    {
+        float2 d = p.xz - gCars[i].xy;
+        if (dot(d, d) > 12.0f) continue;
+        float half0 = max(length(gCars[i].zw), 0.01f);
+        float2 t = gCars[i].zw / half0;
+        float u = abs(dot(d, t));
+        float v = abs(d.x * t.y - d.y * t.x);
+        float2 q = max(float2(u - (half0 - 0.55f), v - 0.55f), float2(0.0f, 0.0f));
+        float body = 1.0f - smoothstep(0.0f, 0.75f, length(q));
+        float along = u - half0 * 0.61f;
+        float tyre = exp(-(along * along * 14.0f + (v - 0.8f) * (v - 0.8f) * 30.0f));
+        occ = max(occ, max(0.72f * body, 0.9f * tyre));
+    }
+    return 1.0f - occ;
+}
 
 static float2 SkyUV(float3 d)
 {
@@ -1659,6 +1715,10 @@ float4 PSMain(VSOut i) : SV_TARGET
             float3 tap = gReflectionMap.SampleLevel(gClampSampler, uv + smear * (float)k, lod).rgb;
             refl += min(tap, float3(9.0f, 9.0f, 9.0f)) * (k == 0 ? 0.30f : abs(k) == 1 ? 0.23f : 0.12f);
         }
+        // Water slapping back off the river wall is too broken to mirror it cleanly,
+        // which also keeps the pale reflection from reading as a sand bank.
+        float offWall = saturate((-178.6f - i.wpos.z) / 16.0f);
+        refl = refl * lerp(1.0f, lerp(0.22f, 1.0f, offWall), river);
         hasRefl = 1.0f;
     }
 
