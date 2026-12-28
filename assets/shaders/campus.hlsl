@@ -1223,6 +1223,15 @@ CardOut VSCardMain(CardIn v)
     return o;
 }
 
+// The rippled, half size reflection does without two leaf cards in five: a third of
+// its cost, and the crowns read the same in the water.
+CardOut VSCardMirrored(CardIn v)
+{
+    CardOut o = VSCardMain(v);
+    if (v.card.z > 0.0f && frac(v.card.w * 31.7f) < 0.4f) o.pos = float4(0.0f, 0.0f, -1.0f, 1.0f);
+    return o;
+}
+
 struct CardShadowOut
 {
     float4 pos : SV_POSITION;

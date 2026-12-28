@@ -111,12 +111,13 @@ std::vector<std::vector<uint8_t>> CutoutMips(std::vector<float> image, uint32_t 
 bool CutoutD3D11::Initialize(ID3D11Device* d, ShaderCache& cache, const std::wstring& surfacePath)
 {
     std::string error;
-    CompiledShader vs, vsShadow;
+    CompiledShader vs, vsShadow, vsMirrored;
     CompiledShader ps[4];
     const char* const pixels[4] = { "PSCardDepth", "PSCardShadow", "PSCardMain", "PSCardReflect" };
     ID3D11PixelShader** const made[4] = { &mPSDepth, &mPSShadow, &mPSMain, &mPSReflect };
     bool ok = cache.CompileVSFromFile(surfacePath.c_str(), "VSCardMain", {}, vs, &error) &&
-              cache.CompileVSFromFile(surfacePath.c_str(), "VSCardShadow", {}, vsShadow, &error);
+              cache.CompileVSFromFile(surfacePath.c_str(), "VSCardShadow", {}, vsShadow, &error) &&
+              cache.CompileVSFromFile(surfacePath.c_str(), "VSCardMirrored", {}, vsMirrored, &error);
     for (int i = 0; ok && i < 4; ++i)
         ok = cache.CompilePSFromFile(surfacePath.c_str(), pixels[i], {}, ps[i], &error) &&
              SUCCEEDED(d->CreatePixelShader(ps[i].bytecode->GetBufferPointer(), ps[i].bytecode->GetBufferSize(), nullptr, made[i]));
@@ -127,6 +128,7 @@ bool CutoutD3D11::Initialize(ID3D11Device* d, ShaderCache& cache, const std::wst
     }
     d->CreateVertexShader(vs.bytecode->GetBufferPointer(), vs.bytecode->GetBufferSize(), nullptr, &mVS);
     d->CreateVertexShader(vsShadow.bytecode->GetBufferPointer(), vsShadow.bytecode->GetBufferSize(), nullptr, &mVSShadow);
+    d->CreateVertexShader(vsMirrored.bytecode->GetBufferPointer(), vsMirrored.bytecode->GetBufferSize(), nullptr, &mVSMirrored);
 
     // The engine's vertex and instance streams, and the card coordinates in a third.
     D3D11_INPUT_ELEMENT_DESC layout[] = {
@@ -171,13 +173,14 @@ bool CutoutD3D11::Initialize(ID3D11Device* d, ShaderCache& cache, const std::wst
     d->CreateBuffer(&bd, nullptr, &mWind);
     d->CreateBuffer(&bd, nullptr, &mShadowWind);
     d->CreateBuffer(&bd, nullptr, &mStillWind);
-    return mVS && mVSShadow && mLayout && mTwoSided && mTwoSidedScissored && mSampler && mWind && mShadowWind && mStillWind;
+    return mVS && mVSShadow && mVSMirrored && mLayout && mTwoSided && mTwoSidedScissored && mSampler && mWind && mShadowWind && mStillWind;
 }
 
 void CutoutD3D11::Shutdown()
 {
     Release(mVS);
     Release(mVSShadow);
+    Release(mVSMirrored);
     Release(mPSDepth);
     Release(mPSShadow);
     Release(mPSMain);

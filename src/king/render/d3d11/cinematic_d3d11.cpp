@@ -646,7 +646,7 @@ void CinematicD3D11::Render(RenderDeviceD3D11& device, const CinematicSettings& 
         frame.drawMirrored();
         if (frame.cutout)
         {
-            frame.cutout->Bind(ctx, frame.cutout->Vertex(), frame.cutout->Mirrored());
+            frame.cutout->Bind(ctx, frame.cutout->MirroredVertex(), frame.cutout->Mirrored());
             ctx->RSSetState(frame.cutout->TwoSidedScissored());
             frame.drawCutoutsMirrored();
         }
