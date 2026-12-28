@@ -1097,6 +1097,8 @@ static float3 WindFlutter(float3 w, float3 origin, float t)
 {
     float p = dot(w, float3(11.0f, 7.0f, 13.0f));
     float amp = 0.008f * smoothstep(0.2f, 1.6f, w.y - origin.y) * gWindStrength;
+    // Far off, a leaf's own movement is under a pixel and only makes it sparkle.
+    amp *= 1.0f - smoothstep(18.0f, 34.0f, length(w - gCameraPos));
     return float3(sin(t * 4.3f + p), sin(t * 5.6f + p * 1.3f), sin(t * 3.7f + p * 0.7f)) * amp;
 }
 
@@ -1246,6 +1248,15 @@ CardOut VSCardMain(CardIn v)
     return o;
 }
 
+// The rippled, half size reflection does without two leaf cards in five: a third of
+// its cost, and the crowns read the same in the water.
+CardOut VSCardMirrored(CardIn v)
+{
+    CardOut o = VSCardMain(v);
+    if (v.card.z > 0.0f && frac(v.card.w * 31.7f) < 0.4f) o.pos = float4(0.0f, 0.0f, -1.0f, 1.0f);
+    return o;
+}
+
 struct CardShadowOut
 {
     float4 pos : SV_POSITION;
@@ -1265,7 +1276,7 @@ CardShadowOut VSCardShadow(CardIn v)
 // Sharp close to, a level softer far off, where fine holes would sparkle.
 static float CardBias(float3 wpos)
 {
-    return lerp(-0.5f, 0.9f, smoothstep(5.0f, 24.0f, length(wpos - gCameraPos)));
+    return lerp(-0.2f, 0.9f, smoothstep(5.0f, 24.0f, length(wpos - gCameraPos)));
 }
 
 // `own` is the card's random number; pass 1 to keep every card.
@@ -1702,7 +1713,7 @@ float4 PSReflect(VSOut i) : SV_TARGET
 static float3 LimbSurface(float2 stored, float3 wpos, inout float3 N)
 {
     float2 uv = stored * 64.0f - 8.0f;
-    float3 tone = float3(0.098f, 0.080f, 0.062f);
+    float3 tone = float3(0.092f, 0.068f, 0.047f);
     float3 dpx = ddx(wpos), dpy = ddy(wpos);
     float2 dux = ddx(uv), duy = ddy(uv);
     if (gToggles2.x < 0.5f)
@@ -1710,7 +1721,7 @@ static float3 LimbSurface(float2 stored, float3 wpos, inout float3 N)
     float3 at = float3(uv, 5.0f);
     float3 c = gMatColor.Sample(gWrapSampler, at).rgb;
     float3 mean = gMatColor.SampleLevel(gWrapSampler, float3(0.5f, 0.5f, 5.0f), 16.0f).rgb;
-    float light = dot(c, float3(0.3f, 0.6f, 0.1f)) / max(dot(mean, float3(0.3f, 0.6f, 0.1f)), 0.02f);
+    float light = lerp(1.0f, dot(c, float3(0.3f, 0.6f, 0.1f)) / max(dot(mean, float3(0.3f, 0.6f, 0.1f)), 0.02f), 0.8f);
     float3 albedo = tone * lerp(float3(light, light, light), c / max(mean, float3(0.02f, 0.02f, 0.02f)), 0.5f) * (0.7f + 0.3f * light);
     // Tangents from how the coordinates run across the screen.
     float3 px = cross(dpy, N), py = cross(N, dpx);

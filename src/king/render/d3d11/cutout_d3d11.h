@@ -48,6 +48,7 @@ public:
     uint32_t WindStep() const { return mWindStep; }
 
     ID3D11VertexShader* Vertex() const { return mVS; }
+    ID3D11VertexShader* MirroredVertex() const { return mVSMirrored; }
     ID3D11PixelShader* Depth() const { return mPSDepth; }
     ID3D11PixelShader* Lit() const { return mPSMain; }
     ID3D11PixelShader* Mirrored() const { return mPSReflect; }
@@ -57,6 +58,7 @@ public:
 private:
     ID3D11VertexShader* mVS = nullptr;
     ID3D11VertexShader* mVSShadow = nullptr;
+    ID3D11VertexShader* mVSMirrored = nullptr;
     ID3D11PixelShader* mPSDepth = nullptr;
     ID3D11PixelShader* mPSShadow = nullptr;
     ID3D11PixelShader* mPSMain = nullptr;
