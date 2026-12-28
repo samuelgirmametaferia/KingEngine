@@ -116,13 +116,13 @@ void SkyBaker::Bake(float hours, SkyProbe& out) const
             }
             if (w.golden > 0.0f)
             {
-                // Warm all round the horizon, amber towards the sun, cooling through a
-                // dusty rose to blue overhead.
+                // Warm all round the horizon, amber towards the sun, cooling through
+                // pale peach to blue overhead.
                 const float3 horizon = lerp(float3(1.08f, 0.62f, 0.38f), float3(2.35f, 1.08f, 0.32f), toward);
-                float3 gold = lerp(float3(0.17f, 0.24f, 0.45f), float3(1.15f, 0.70f, 0.40f), std::exp(-up * 1.6f));
-                gold = lerp(gold, horizon, std::exp(-up * 2.8f));
+                float3 gold = lerp(float3(0.16f, 0.31f, 0.56f), float3(1.02f, 0.76f, 0.50f), std::exp(-up * 2.6f));
+                gold = lerp(gold, horizon, std::exp(-up * 4.5f));
                 gold = gold + float3(1.5f, 0.75f, 0.28f) * pow(mu, 14.0f);
-                const float3 lit = lerp(float3(0.78f, 0.40f, 0.42f), float3(2.5f, 1.20f, 0.46f), toward) * (0.35f + 0.85f * cloudLight);
+                const float3 lit = lerp(float3(1.02f, 0.66f, 0.48f), float3(2.5f, 1.20f, 0.46f), toward) * (0.35f + 0.85f * cloudLight);
                 gold = lerp(gold, lit, cloud * 0.88f);
                 c = c + gold * w.golden;
             }

@@ -522,15 +522,30 @@ void MakeSwarm(MeshData& moths, uint32_t seed)
 // Wings are raised in the mesh; scaling its height between -1 and 1 flaps them.
 void MakeGull(MeshData& m)
 {
+    const V3 up(0, 1, 0);
     for (float s : { -1.0f, 1.0f })
     {
-        // Broad at the root, raised at the elbow and drooping to a swept tip.
-        TwoSided(m, V3(0, 0, 0.19f), V3(s * 0.45f, 0.22f, 0.13f), V3(0, 0, -0.17f), V3(0, 1, 0));
-        TwoSided(m, V3(s * 0.45f, 0.22f, 0.13f), V3(s * 0.45f, 0.2f, -0.13f), V3(0, 0, -0.17f), V3(0, 1, 0));
-        TwoSided(m, V3(s * 0.45f, 0.22f, 0.13f), V3(s * 1.05f, 0.02f, -0.22f), V3(s * 0.45f, 0.2f, -0.13f), V3(0, 1, 0));
+        // Long and narrow: level to the wrist, then swept back to a point.
+        const V3 rootF(s * 0.05f, 0.02f, 0.13f), rootB(s * 0.05f, 0.02f, -0.09f);
+        const V3 wristF(s * 0.42f, 0.17f, 0.17f), wristB(s * 0.44f, 0.16f, -0.02f);
+        const V3 handF(s * 0.78f, 0.13f, 0.06f), handB(s * 0.74f, 0.13f, -0.06f), tip(s * 1.05f, 0.05f, -0.13f);
+        TwoSided(m, rootF, wristF, rootB, up);
+        TwoSided(m, wristF, wristB, rootB, up);
+        TwoSided(m, wristF, handF, wristB, up);
+        TwoSided(m, handF, handB, wristB, up);
+        TwoSided(m, handF, tip, handB, up);
     }
-    TwoSided(m, V3(-0.07f, 0, 0), V3(0, 0, 0.36f), V3(0.07f, 0, 0), V3(0, 1, 0));
-    TwoSided(m, V3(-0.07f, 0, 0), V3(0.07f, 0, 0), V3(0, 0, -0.34f), V3(0, 1, 0));
+    // A tapered body and a short fan of a tail.
+    const V3 beak(0, 0, 0.34f), rump(0, 0, -0.24f);
+    for (int i = 0; i < 6; ++i)
+    {
+        const float a0 = kTau * i / 6.0f, a1 = kTau * (i + 1) / 6.0f;
+        const V3 p(std::cos(a0) * 0.065f, std::sin(a0) * 0.06f, 0.08f), q(std::cos(a1) * 0.065f, std::sin(a1) * 0.06f, 0.08f);
+        const V3 n = normalize(V3(std::cos(a0) + std::cos(a1), std::sin(a0) + std::sin(a1), 0));
+        TwoSided(m, p, beak, q, n);
+        TwoSided(m, p, q, rump, n);
+    }
+    TwoSided(m, V3(0, 0, -0.16f), V3(-0.09f, 0, -0.38f), V3(0.09f, 0, -0.38f), up);
 }
 
 std::vector<Campus::Route> MakeRoutes()
@@ -661,7 +676,7 @@ void Animate(Campus& c, Scene& scene, double seconds)
             const float effort = saturate(std::sin(t * 0.41f + m.d * 5.0f) * 3.0f + 0.6f); // flap, then glide
             const float flap = lerp(0.45f, std::sin(t * 9.0f + m.d * 11.0f), effort);
             const float on = c.night ? 0.0f : 1.0f;
-            const float size = on * 1.7f; // herring gulls, wide enough to read from the ground
+            const float size = on * 1.1f; // a little over a herring gull's wingspan
             scale = V3(size, size * (std::fabs(flap) < 0.22f ? 0.22f : flap), size);
         }
         const float cy = std::cos(yaw * 0.5f), sy = std::sin(yaw * 0.5f), cr = std::cos(roll * 0.5f), sr = std::sin(roll * 0.5f);

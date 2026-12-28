@@ -2130,7 +2130,7 @@ void Life(Builder& b)
     MeshData gull;
     MakeGull(gull);
     const Entity bird = mesh(gull);
-    const Look feathers{ 22, { 0.13f, 0.13f, 0.14f }, 0.8f }; // seen against the sky, a gull is dark
+    const Look feathers{ 22, { 0.30f, 0.31f, 0.33f }, 0.8f }; // seen against the sky, a gull is grey
     for (int i = 0; i < 24; ++i)
     {
         Campus::Mover m{ Campus::Mover::Bird };
