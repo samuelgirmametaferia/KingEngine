@@ -229,7 +229,7 @@ void MakeCar(CarMeshes& car, int style, int detail)
                                 { s * w * 0.55f, y1 + 0.028f, z }, { 0, y1 + 0.045f, z } };
     };
 
-    const size_t paintFrom = car.paint.idx.size(), darkFrom = car.dark.idx.size();
+    const size_t paintFrom = car.paint.idx.size(), darkFrom = car.dark.idx.size(), glassFrom = car.glass.idx.size();
     for (float s : { -1.0f, 1.0f })
     {
         std::vector<std::vector<V3>> skin, sill;
@@ -323,17 +323,18 @@ void MakeCar(CarMeshes& car, int style, int detail)
         const int sides = detail == 0 ? 6 : 3;
         auto along = [&](MeshData& m, float from, float to, int k, float out, float radius) {
             std::vector<V3> rail;
-            float last = -1e9f;
             for (float z : roofline)
-            {
-                if (z < from - 0.001f || z > to + 0.001f) continue;
-                // Stations nearly on top of each other would fold the thin tube over itself.
-                if (z - last < 0.05f && z < to - 0.001f) continue;
-                if (z >= to - 0.001f && rail.size() > 1 && z - last < 0.05f) rail.pop_back();
-                last = z;
-                rail.push_back(corner(z, s * out, k));
-            }
-            if (rail.size() > 1) m.Tube(rail, std::vector<float>(rail.size(), radius), sides);
+                if (z >= from - 0.001f && z <= to + 0.001f) rail.push_back(corner(z, s * out, k));
+            if (rail.size() < 2) return;
+            std::vector<float> radii(rail.size(), radius);
+            // Run each end out to a point; an open tube can be looked into.
+            const V3 head = rail.front(), foot = rail.back();
+            const V3 before = head + normalize(head - rail[1]) * radius, after = foot + normalize(foot - rail[rail.size() - 2]) * radius;
+            rail.insert(rail.begin(), before);
+            rail.push_back(after);
+            radii.insert(radii.begin(), 0.0f);
+            radii.push_back(0.0f);
+            m.Tube(rail, radii, sides);
         };
         along(car.paint, c.tail, c.screen, 2, 1.008f, 0.034f);  // cant rail, down the screen and back window
         along(car.dark, c.tail, c.screen, 0, 1.012f, 0.017f);   // seal along the foot of the glass
@@ -378,9 +379,10 @@ void MakeCar(CarMeshes& car, int style, int detail)
         }
     }
 
-    // Line the body, so a sight line past a wheel or along a seam never looks through a panel.
+    // Line the shell, so a sight line past a wheel or along a seam never looks through a panel.
     Line(car.paint, paintFrom);
     Line(car.dark, darkFrom);
+    Line(car.glass, glassFrom);
 
     // Floor and wheel wells, so nothing is seen through the arches.
     car.dark.Box({ -W + 0.25f, 0.26f, -L + 0.3f }, { W - 0.25f, R * 2.0f + 0.05f, L - 0.3f }, 63);
