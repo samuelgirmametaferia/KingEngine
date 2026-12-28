@@ -63,6 +63,12 @@ struct CinematicSettings
     bool lensFlare = true;
     const GrassField* grassField = nullptr;
 
+    // Cars near the camera, each as x, z and half its length along its heading, so
+    // that the ground can be darkened under them.
+    static constexpr uint32_t kMaxCars = 32;
+    float cars[kMaxCars][4] = {};
+    uint32_t carCount = 0;
+
     const SkyProbe* sky = nullptr;
 
     // Physically based material sets, <folder>/<name>/{color,normal,arm}.jpg with

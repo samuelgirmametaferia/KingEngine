@@ -187,6 +187,13 @@ public:
         else
             mWalker = cc->camera.Position();
         mCampus.Update(scene, cc->camera.Position(), seconds); // detail levels and traffic
+        // The nearest cars get contact shadows.
+        auto& cars = mCampus.underCars;
+        auto away = [&](const std::array<float, 4>& car) { const float dx = car[0] - mCampus.eye.x, dz = car[1] - mCampus.eye.z; return dx * dx + dz * dz; };
+        mSettings.carCount = static_cast<uint32_t>(std::min<size_t>(cars.size(), render::CinematicSettings::kMaxCars));
+        std::partial_sort(cars.begin(), cars.begin() + mSettings.carCount, cars.end(), [&](const auto& a, const auto& b) { return away(a) < away(b); });
+        for (uint32_t i = 0; i < mSettings.carCount; ++i)
+            std::copy(cars[i].begin(), cars[i].end(), mSettings.cars[i]);
     }
 
     void ConstrainCamera(Float3& next) const override

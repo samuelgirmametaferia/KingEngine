@@ -2083,6 +2083,7 @@ void Life(Builder& b)
             Detailed(b, { c.carMeshes[style][0][i], c.carMeshes[style][1][i], c.carMeshes[style][2][i] }, *looks[i], V3(x, kRoadY, z), yaw, 1.0f, 1,
                      16.0f, 45.0f, i == 0 || i == 2); // body and wheels cast; the glass is inside their outline
         for (float at : { -1.45f, 0.0f, 1.45f }) b.Post(x + spot.tx * at, z + spot.tz * at, 0.95f, 0.0f, 1.7f);
+        c.parkedCars.push_back({ x, z, spot.tx * CarHalfLength(style), spot.tz * CarHalfLength(style) });
     }
 
     MeshData hull, sail, rig;
@@ -2129,7 +2130,7 @@ void Life(Builder& b)
     MeshData gull;
     MakeGull(gull);
     const Entity bird = mesh(gull);
-    const Look feathers{ 22, { 0.62f, 0.62f, 0.60f }, 0.8f };
+    const Look feathers{ 22, { 0.13f, 0.13f, 0.14f }, 0.8f }; // seen against the sky, a gull is dark
     for (int i = 0; i < 24; ++i)
     {
         Campus::Mover m{ Campus::Mover::Bird };
@@ -2139,7 +2140,7 @@ void Life(Builder& b)
         m.c = r.R(18.0f, 55.0f);
         m.b = r.R(6.0f, 9.0f) * (i % 3 == 0 ? -1.0f : 1.0f);
         m.d = r.R(0, 6.28f);
-        m.f = court ? r.R(34.0f, 62.0f) : r.R(8.0f, 35.0f);
+        m.f = court ? r.R(24.0f, 44.0f) : r.R(8.0f, 35.0f); // low enough over the court to show their shape
         add(m, bird, feathers, false);
         c.movers.push_back(m);
     }
