@@ -1072,6 +1072,8 @@ static float3 WindFlutter(float3 w, float3 origin, float t)
 {
     float p = dot(w, float3(11.0f, 7.0f, 13.0f));
     float amp = 0.008f * smoothstep(0.2f, 1.6f, w.y - origin.y) * gWindStrength;
+    // Far off, a leaf's own movement is under a pixel and only makes it sparkle.
+    amp *= 1.0f - smoothstep(18.0f, 34.0f, length(w - gCameraPos));
     return float3(sin(t * 4.3f + p), sin(t * 5.6f + p * 1.3f), sin(t * 3.7f + p * 0.7f)) * amp;
 }
 
@@ -1240,7 +1242,7 @@ CardShadowOut VSCardShadow(CardIn v)
 // Sharp close to, a level softer far off, where fine holes would sparkle.
 static float CardBias(float3 wpos)
 {
-    return lerp(-0.5f, 0.9f, smoothstep(5.0f, 24.0f, length(wpos - gCameraPos)));
+    return lerp(-0.2f, 0.9f, smoothstep(5.0f, 24.0f, length(wpos - gCameraPos)));
 }
 
 // `own` is the card's random number; pass 1 to keep every card.
