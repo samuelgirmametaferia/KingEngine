@@ -37,7 +37,8 @@ const Look kDome{ M_TRIM, { 0.445f, 0.415f, 0.355f }, 0.8f };
 const Look kGlass{ M_GLASS, { 0.03f, 0.04f, 0.05f }, 0.05f };
 const Look kFrame{ M_FRAME, { 0.05f, 0.06f, 0.055f }, 0.45f };
 const Look kGranite{ M_GRANITE, { 0.34f, 0.32f, 0.30f }, 0.7f };
-const Look kPaver{ M_PAVER, { 0.30f, 0.27f, 0.24f }, 0.6f };
+const Look kPaver{ M_PAVER, { 0.255f, 0.25f, 0.24f }, 0.6f };
+constexpr float kShore = -178.0f; // north bank of the Charles
 const Look kRoof{ M_ROOF, { 0.16f, 0.16f, 0.17f }, 0.6f };
 const Look kBronze{ M_BRONZE, { 0.23f, 0.14f, 0.07f }, 0.4f };
 const Look kLetter{ M_LETTER, { 0.032f, 0.027f, 0.019f }, 0.6f };
@@ -830,6 +831,51 @@ void Modern(Builder& b, const std::vector<Footprint>& all, size_t self, const Lo
 
 void StataCentre(Builder& b, float cx, float cz);
 
+// Air handlers with their fans, duct runs and vent pipes, set back from the edges of
+// a flat roof.
+void RoofPlant(Builder& b, const Outline& o, float roof, uint32_t seed, int units)
+{
+    const Look casing{ 22, { 0.34f, 0.35f, 0.34f }, 0.45f }, dark{ 22, { 0.03f, 0.032f, 0.035f }, 0.6f }, zinc{ M_METAL, { 0.30f, 0.31f, 0.32f }, 0.5f };
+    Rng r{ seed };
+    float x0 = 1e9f, x1 = -1e9f, z0 = 1e9f, z1 = -1e9f;
+    for (const P2& p : o) { x0 = min(x0, p.a); x1 = max(x1, p.a); z0 = min(z0, p.b); z1 = max(z1, p.b); }
+    auto fits = [&](float x, float z, float w, float d) {
+        return Inside(o, x - w, z - d) && Inside(o, x + w, z - d) && Inside(o, x - w, z + d) && Inside(o, x + w, z + d);
+    };
+    for (int k = 0, made = 0; k < units * 8 && made < units; ++k)
+    {
+        const float x = r.R(x0, x1), z = r.R(z0, z1), w = r.R(0.7f, 2.0f), d = r.R(0.6f, 1.3f), h = r.R(0.7f, 1.6f);
+        if (!fits(x, z, w + 2.0f, d + 2.0f)) continue;
+        ++made;
+        b.Static(dark, x, z).Box({ x - w * 0.9f, roof, z - d * 0.9f }, { x + w * 0.9f, roof + 0.18f, z + d * 0.9f }, 63 & ~8);
+        b.Static(casing, x, z).Box({ x - w, roof + 0.18f, z - d }, { x + w, roof + h, z + d }, 63 & ~8);
+        for (float fan = -w + d * 0.8f; fan <= w - d * 0.7f; fan += d * 1.6f)
+        {
+            MeshData& m = b.Static(dark, x, z);
+            const V3 c(x + fan, roof + h + 0.01f, z);
+            const uint32_t mid = m.Vert(c, { 0, 1, 0 });
+            for (int i = 0; i <= 12; ++i)
+            {
+                const float a = 6.2831853f * (float)i / 12.0f;
+                m.Vert(c + V3(std::cos(a) * d * 0.65f, 0, std::sin(a) * d * 0.65f), { 0, 1, 0 });
+            }
+            for (int i = 0; i < 12; ++i) m.Tri(mid, mid + 1 + i, mid + 2 + i);
+        }
+        if (made % 2 == 0)
+        {
+            const float run = r.R(3.0f, 9.0f) * (r.F() < 0.5f ? -1.0f : 1.0f);
+            if (fits(x + run, z, 1.0f, 1.0f))
+                b.Static(zinc, x, z).Box({ min(x, x + run), roof + 0.25f, z + d }, { max(x, x + run), roof + 0.7f, z + d + 0.45f }, 63);
+        }
+        for (int i = 0; i < 2; ++i)
+        {
+            const float px = x + r.R(-6.0f, 6.0f), pz = z + r.R(-6.0f, 6.0f), tall = r.R(0.4f, 1.3f);
+            if (!fits(px, pz, 0.8f, 0.8f)) continue;
+            b.Static(zinc, px, pz).Tube({ { px, roof, pz }, { px, roof + tall, pz }, { px, roof + tall + 0.12f, pz } }, { 0.14f, 0.14f, 0.24f }, 8);
+        }
+    }
+}
+
 void City(Builder& b)
 {
     const Facades facades{ MakeBay(b), MakeAttic(b), MakePilaster(b) };
@@ -886,7 +932,7 @@ void City(Builder& b)
 
     const Look brick{ M_BRICK, { 0.30f, 0.11f, 0.07f }, 0.9f }, concrete{ M_STONE, { 0.33f, 0.31f, 0.28f }, 0.9f };
     const Look sky1{ M_SKYLINE, { 0.11f, 0.14f, 0.18f }, 0.5f }, sky2{ M_SKYLINE, { 0.20f, 0.15f, 0.12f }, 0.5f }, sky3{ M_SKYLINE, { 0.24f, 0.23f, 0.22f }, 0.5f };
-    const Look sky4{ M_SKYLINE, { 0.30f, 0.12f, 0.08f }, 0.6f }, sky5{ M_SKYLINE, { 0.38f, 0.33f, 0.24f }, 0.6f }, sky6{ M_SKYLINE, { 0.06f, 0.11f, 0.13f }, 0.3f },
+    const Look sky4{ M_SKYLINE, { 0.21f, 0.135f, 0.11f }, 0.6f }, sky5{ M_SKYLINE, { 0.38f, 0.33f, 0.24f }, 0.6f }, sky6{ M_SKYLINE, { 0.06f, 0.11f, 0.13f }, 0.3f },
         sky7{ M_SKYLINE, { 0.42f, 0.42f, 0.41f }, 0.6f };
     const Look* far[7] = { &sky1, &sky4, &sky3, &sky5, &sky2, &sky7, &sky6 };
     const Look roofs[4] = { kRoof, { M_ROOF, { 0.035f, 0.037f, 0.042f }, 0.9f }, { M_ROOF, { 0.36f, 0.36f, 0.35f }, 0.7f }, { M_ROOF, { 0.20f, 0.14f, 0.09f }, 0.95f } };
@@ -947,6 +993,7 @@ void City(Builder& b)
                 b.Static(big ? *tops[k % 3] : roofs[k % 4], x, z).Box({ px - hw, fp.height, pz - hd }, { px + hw, fp.height + h, pz + hd }, 63 & ~8);
                 big ? ++large : ++small;
             }
+            RoofPlant(b, o, fp.height, 900u + (uint32_t)i, modern ? 6 : 2);
         }
         // Walls for the walker. Mouldings stand up to 0.26 m proud of the outline.
         for (size_t k = 0; k < o.size(); ++k)
@@ -961,18 +1008,7 @@ void City(Builder& b)
         }
         // Skylights and plant on the flat roofs.
         if (fp.kind == 0 && near && i != 0)
-        {
-            Rng r{ 31u + (uint32_t)i };
-            float x0 = 1e9f, x1 = -1e9f, z0 = 1e9f, z1 = -1e9f;
-            for (const P2& p : o) { x0 = min(x0, p.a); x1 = max(x1, p.a); z0 = min(z0, p.b); z1 = max(z1, p.b); }
-            const float roof = fp.height > 22.5f ? fp.height - 0.3f : 20.6f;
-            for (int k = 0; k < 60; ++k)
-            {
-                const float px = r.R(x0, x1), pz = r.R(z0, z1), w = r.R(1.0f, 2.4f), h = r.R(0.5f, 1.4f);
-                if (!(Inside(o, px - 3, pz - 3) && Inside(o, px + 3, pz + 3) && Inside(o, px - 3, pz + 3) && Inside(o, px + 3, pz - 3))) continue;
-                b.Static(kRoof, px, pz).Box({ px - w, roof, pz - w }, { px + w, roof + h, pz + w }, 63 & ~8);
-            }
-        }
+            RoofPlant(b, o, fp.height > 22.5f ? fp.height - 0.3f : 20.6f, 31u + (uint32_t)i, 14);
     }
     if (stata) StataCentre(b, stataX / (float)stata, stataZ / (float)stata);
 
@@ -986,6 +1022,55 @@ void City(Builder& b)
     b.Static(kGranite, -126, 79).Box({ -127.6f, 4.3f, 68.6f }, { -125.4f, 4.9f, 89.4f }, 63);
     const Look pane{ M_GLASS, { 0.1f, 0.13f, 0.17f }, 0.1f };
     MakeSmallDome(b.Static(kDome, -108, 79), b.Static(pane, -108, 79), { -108.0f, lobbyRoof, 79.0f }, 10.5f);
+}
+
+// The city beyond the surveyed blocks: streets of low buildings with a few towers and
+// clumps of trees, out to where the haze takes over. None of it is surveyed.
+void FarCity(Builder& b)
+{
+    const Look walls[6] = { { M_SKYLINE, { 0.20f, 0.14f, 0.12f }, 0.7f }, { M_SKYLINE, { 0.33f, 0.31f, 0.27f }, 0.7f }, { M_SKYLINE, { 0.42f, 0.42f, 0.41f }, 0.6f },
+                            { M_SKYLINE, { 0.11f, 0.14f, 0.18f }, 0.4f }, { M_SKYLINE, { 0.25f, 0.19f, 0.15f }, 0.7f }, { M_SKYLINE, { 0.16f, 0.17f, 0.19f }, 0.5f } };
+    const Look tops[4] = { { M_ROOF, { 0.16f, 0.16f, 0.17f }, 0.8f }, { M_ROOF, { 0.045f, 0.047f, 0.052f }, 0.9f }, { M_ROOF, { 0.33f, 0.33f, 0.32f }, 0.7f },
+                           { M_ROOF, { 0.17f, 0.12f, 0.09f }, 0.95f } };
+    const Look ground{ M_PAVER, { 0.12f, 0.12f, 0.11f }, 0.9f }, crown{ 22, { 0.035f, 0.065f, 0.022f }, 0.95f };
+    Rng r{ 4242u };
+    auto slab = [&](float x0, float x1, float z0, float z1) {
+        for (float z = z0; z < z1; z += 200.0f)
+            for (float x = x0; x < x1; x += 200.0f)
+                b.Static(ground, x + 100.0f, z + 100.0f).Quad({ x, -0.03f, z }, { min(x + 200.0f, x1), -0.03f, z }, { min(x + 200.0f, x1), -0.03f, min(z + 200.0f, z1) },
+                                                             { x, -0.03f, min(z + 200.0f, z1) }, { 0, 1, 0 });
+    };
+    slab(-1500, -500, kShore, 460);
+    slab(500, 1500, kShore, 460);
+    slab(-1500, 1500, 460, 1600);
+    slab(-1500, 1500, -1600, -900);
+    auto district = [&](float x0, float x1, float z0, float z1) {
+        for (float z = z0; z < z1; z += 38.0f)
+            for (float x = x0; x < x1; x += 46.0f)
+            {
+                const float px = x + r.R(-9.0f, 9.0f), pz = z + r.R(-7.0f, 7.0f), kind = r.F();
+                if (kind < 0.28f)
+                {
+                    for (int i = 0; i < 5; ++i)
+                    {
+                        const float tx = px + r.R(-16.0f, 16.0f), tz = pz + r.R(-12.0f, 12.0f), s = r.R(3.0f, 5.5f);
+                        b.Static(crown, tx, tz).SmoothLathe({ tx, 0, tz }, { { 0.3f, s * 0.3f }, { s, s * 0.9f }, { s * 0.85f, s * 1.5f }, { 0.0f, s * 2.0f } }, 7);
+                    }
+                    continue;
+                }
+                const float w = r.R(13.0f, 36.0f), d = r.R(11.0f, 28.0f);
+                const float h = r.F() < 0.018f ? r.R(32.0f, 70.0f) : r.R(7.0f, 22.0f);
+                const Look& wall = walls[(int)(r.F() * 5.999f)];
+                const Look& top = tops[(int)(r.F() * 3.999f)];
+                b.Static(wall, px, pz).Box({ px - w * 0.5f, 0, pz - d * 0.5f }, { px + w * 0.5f, h, pz + d * 0.5f }, 1 | 2 | 16 | 32);
+                b.Static(top, px, pz).Box({ px - w * 0.5f, 0, pz - d * 0.5f }, { px + w * 0.5f, h, pz + d * 0.5f }, 4);
+                b.Static(top, px, pz).Box({ px - w * 0.2f, h, pz - d * 0.2f }, { px + w * 0.1f, h + r.R(1.5f, 4.0f), pz + d * 0.15f }, 63 & ~8);
+            }
+    };
+    district(-1400, 1400, 470, 1450);
+    district(-1400, -560, kShore + 50, 470);
+    district(560, 1400, kShore + 50, 470);
+    district(-1400, 1400, -1450, -660);
 }
 
 // ---------------------------------------------------------------------------
@@ -1147,7 +1232,6 @@ void BuildingTen(Builder& b)
 }
 
 // ---------------------------------------------------------------------------
-constexpr float kShore = -178.0f; // north bank of the Charles
 constexpr float kPoolZ0 = -18.0f, kPoolZ1 = 38.0f, kPoolX = 4.9f;
 
 // A flat ribbon along a polyline, with round-ish joints.
@@ -2092,6 +2176,8 @@ void Campus::Build(Scene& scene, Quality q)
     Builder b{ scene, *this, q == Quality::High, {} };
 
     City(b);
+
+    FarCity(b);
     BuildingTen(b);
     Ground(b);
     Planting(b);

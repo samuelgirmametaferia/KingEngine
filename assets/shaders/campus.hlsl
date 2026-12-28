@@ -479,7 +479,9 @@ static Surf MakeSurface(int id, float3 p, float3 n, float3 tint, float rough, fl
         float tone = Hash13(float3(col, row, 4.0f));
         float speck = NoiseAA(p, 38.0f, fw);
         float blot = NoiseAA(p, 0.45f, fw);
-        s.albedo = s.albedo * (0.86f + 0.24f * tone + (speck - 0.5f) * 0.55f + (blot - 0.5f) * 0.25f);
+        // Slab to slab differences even out with distance, or the walks look blotched.
+        float even = saturate(1.3f - fw * 3.0f);
+        s.albedo = s.albedo * (0.98f + (tone - 0.5f) * (0.08f + 0.16f * even) + (speck - 0.5f) * 0.45f * even + (blot - 0.5f) * 0.12f);
         s.albedo = s.albedo * (1.0f - 0.5f * joint * (1.0f - PbrAmount()));
         s.normal = Bump(p, n, 14.0f, 0.25f, fw);
         s.rough = id == M_PAVER ? 0.86f : 0.78f; // dry stone: no mirror at grazing angles
@@ -556,18 +558,39 @@ static Surf MakeSurface(int id, float3 p, float3 n, float3 tint, float rough, fl
     }
     else if (id == M_ROOF)
     {
-        s.albedo = s.albedo * (0.85f + 0.3f * NoiseAA(p, 0.8f, fw)) * (1.0f - 0.25f * LineAA(GridDist(u, 1.1f), 0.012f, fw));
-        s.rough = 0.6f;
+        // Flat roofing: ballast gravel or sheet membrane, lapped every few metres,
+        // with drifts of grit and the dark rings where rain has stood.
+        float grain = NoiseAA(p, 26.0f, fw) - 0.5f;
+        float clump = NoiseAA(p, 5.0f, fw) - 0.5f;
+        float flat = step(0.7f, n.y);
+        float seam = LineAA(GridDist(p.x + Hash13(float3(floor(p.z / 11.0f), 2.0f, 5.0f)) * 3.0f, 3.2f), 0.035f, fw) * flat;
+        float pond = smoothstep(0.55f, 0.72f, Fbm4(float3(p.x * 0.16f, 1.0f, p.z * 0.16f))) * flat;
+        float grit = Fbm4(float3(p.x * 0.045f, 8.0f, p.z * 0.045f)) - 0.5f;
+        s.albedo = s.albedo * (1.0f + grain * 0.7f + clump * 0.3f + grit * 0.7f);
+        s.albedo = s.albedo * (1.0f - 0.28f * pond) * (1.0f - 0.3f * seam);
+        s.rough = 0.88f - 0.2f * pond;
     }
     else if (id == M_SKYLINE)
     {
-        float3 cell = float3(floor(p.x / 3.0f), floor(p.y / 3.6f), floor(p.z / 3.0f));
-        float win = step(0.25f, frac(p.x / 3.0f)) * step(0.3f, frac(p.y / 3.6f));
-        float keep = saturate(1.6f - fw * 0.6f);
-        s.albedo = s.albedo * (1.0f - 0.35f * win * keep);
+        // Distant buildings, each colour with its own kind of facade: punched
+        // windows, ribbon windows or a glass curtain wall.
+        float style = frac(tint.x * 41.0f + tint.z * 17.0f);
+        float along = abs(n.x) > 0.5f ? p.z : p.x;
+        float wide = style < 0.45f ? 2.7f : style < 0.72f ? 6.0f : 1.6f;
+        float high = style < 0.72f ? 3.5f : 3.9f;
+        float ww = style < 0.45f ? 0.5f : style < 0.72f ? 0.96f : 0.9f;
+        float wh = style < 0.45f ? 0.55f : style < 0.72f ? 0.45f : 0.8f;
+        float3 cell = float3(floor(along / wide), floor(p.y / high), floor(p.x * 0.03f + p.z * 0.07f));
+        float wall = step(abs(n.y), 0.5f);
+        float win = step(1.0f - ww, frac(along / wide)) * step(1.0f - wh, frac(p.y / high)) * wall;
+        float keep = saturate(1.5f - fw * 0.7f);
+        float cover = lerp(ww * wh * wall, win, keep);
+        float3 glazing = float3(0.040f, 0.052f, 0.070f) * (0.6f + 0.9f * lerp(0.5f, Hash13(cell), keep));
+        float soil = 0.85f + 0.3f * NoiseAA(p, 0.12f, fw);
+        s.albedo = lerp(s.albedo * soil * (1.0f - 0.12f * LineAA(GridDist(p.y, high), 0.14f, fw) * wall), glazing, cover);
         float on = step(0.68f, Hash13(cell));
-        s.emissive = float3(1.0f, 0.75f, 0.45f) * (LampsOn(sunDir) * lerp(0.10f, on * win * 0.9f, keep));
-        s.rough = 0.5f;
+        s.emissive = float3(1.0f, 0.75f, 0.45f) * (LampsOn(sunDir) * lerp(0.10f * wall, on * win * 0.9f, keep));
+        s.rough = lerp(0.8f, 0.18f, cover);
     }
     else if (id == M_METAL)
     {
@@ -1007,6 +1030,8 @@ static float3 Haze(float3 c, float3 p, float3 cam, float3 sunDir)
     float dist = length(d);
     float f = 1.0f - exp(-max(dist - 60.0f, 0.0f) * 0.00085f);
     float3 h = SkyProbe(normalize(float3(d.x, abs(d.y) * 0.3f + 0.03f * dist, d.z)), 4.0f);
+    // Middle distances turn blue before they pale into the horizon.
+    h = h * lerp(float3(0.62f, 0.78f, 1.0f), float3(1.0f, 1.0f, 1.0f), smoothstep(0.25f, 0.9f, f));
     return lerp(c, h, f);
 }
 
@@ -1505,8 +1530,7 @@ static float PbrLayerOf(int id, out float repeat, out float colour, out float bu
     if (id == M_BARK) { repeat = 1.1f; colour = 0.8f; bump = 1.6f; return 5.0f; }
     if (id == M_WOOD) { repeat = 1.3f; colour = 0.45f; bump = 0.7f; return 6.0f; }
     if (id == M_BRONZE) { repeat = 1.0f; colour = 0.35f; bump = 0.5f; return 7.0f; }
-    if (id == M_ROOF) { repeat = 4.0f; colour = 0.6f; bump = 0.8f; return 8.0f; }
-    return -1.0f;
+        return -1.0f;
 }
 
 static float PbrAmount() { return gToggles2.x; }
@@ -1549,6 +1573,8 @@ static void PbrApply(int id, float3 p, float3 n, float fw, inout Surf s)
         c = lerp(float3(l, l, l), c, 0.45f) * (deep * sqrt(deep));
         ratio = ratio * deep;
     }
+    // The paving scan runs pink; the walks here are grey concrete and granite.
+    if (id == M_PAVER) c = lerp(float3(1.0f, 1.0f, 1.0f) * dot(c, float3(0.3f, 0.6f, 0.1f)), c, 0.2f);
     // The bronze scan is painted green and the planks a dead grey: take only their
     // wear, and keep the hues the bench and doors were given.
     if (id == M_BRONZE || id == M_WOOD) c = s.albedo / max(level, 0.001f) * dot(c, float3(0.3f, 0.6f, 0.1f));
