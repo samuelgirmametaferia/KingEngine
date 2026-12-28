@@ -77,10 +77,6 @@ The Windows build has not been tested since the macOS and web versions were adde
 
 `src/campus/tools/walk_test.sh` walks the campus and fails if the camera can pass into a wall or object. `tests/flicker.swift` records moving shots and measures brightness changes between frames.
 
-## AI use
-
-Samuel Girma Metaferia wrote the original Direct3D 11 engine and directed the design. The macOS and
-web versions and the campus scene were written with an AI coding assistant.
 
 ## Credits
 
