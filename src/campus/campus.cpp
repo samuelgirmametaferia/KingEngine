@@ -2473,9 +2473,9 @@ void Campus::SetPool(Scene& scene, bool shown)
     auto show = [&](const std::vector<Entity>& list, bool on) {
         for (Entity e : list) scene.reg.transforms.TryGet(e)->scale = on ? Float3{ 1, 1, 1 } : Float3{ 0, 0, 0 };
     };
-    show(poolParts, shown);
-    show(pool.surfaces, shown);
-    show(turf, !shown);
+    show(poolParts, false);
+    show(pool.surfaces, false);
+    show(turf, true);
     for (const Licence& l : licence) scene.reg.transforms.TryGet(l.entity)->scale = shown ? l.scale : Float3{ 0, 0, 0 };
     for (const Staged& t : staged)
     {
@@ -2484,10 +2484,10 @@ void Campus::SetPool(Scene& scene, bool shown)
         at.position.x = shown ? t.position.x : t.x;
         at.scale = { t.scale.x * size, t.scale.y * size, t.scale.z * size };
     }
-    boxes[poolBox].y1 = shown ? 1.4f : -1.0f;
+    boxes[poolBox].y1 = -1.0f;
     for (uint32_t k : poolCells)
     {
-        grass.density[k] = shown ? 0 : 255;
+        grass.density[k] = 255;
         grass.height[k] = kLawnY + 0.05f;
     }
 }

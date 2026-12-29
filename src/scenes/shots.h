@@ -24,7 +24,7 @@ struct Shot
 };
 
 inline constexpr Shot kShots[] = {
-    { "campus", "Campus day", "campus", 15.8f, true, 0.0f, 1.7f, -18.9f, 0.0f, -3.5f, false, "afternoon, from the pool" },
+    { "campus", "Campus day", "campus", 15.8f, true, 0.0f, 1.7f, -18.9f, 0.0f, -3.5f, false, "afternoon, on the lawn" },
     { "golden", "Golden hour", "campus", 17.5f, true, 0.0f, 1.7f, -18.9f, 0.0f, -3.5f, false, "sunset light" },
     { "blue", "Blue hour", "campus", 18.85f, true, 0.0f, 1.7f, -18.9f, 0.0f, -3.5f, false, "after sunset" },
     { "night", "Night", "campus", 21.5f, true, 0.0f, 1.7f, -18.9f, 0.0f, -3.5f, false, "night" },

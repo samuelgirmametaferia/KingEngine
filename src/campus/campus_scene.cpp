@@ -459,7 +459,7 @@ private:
     {
         mSettings.mirrorCount = 0;
         for (const campus::ReflectionPlane* p : { &mCampus.pool, &mCampus.river })
-            if (p != &mCampus.pool || mCampus.hasPool)
+            if (p == &mCampus.river)
                 mSettings.mirrors[mSettings.mirrorCount++] = { p->point.y, p->boundsMin, p->boundsMax };
     }
 
