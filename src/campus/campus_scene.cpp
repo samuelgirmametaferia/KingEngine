@@ -2,6 +2,7 @@
 // Keys: N advances the time of day by an hour, F toggles the fly-through and Z cycles
 // quality. Scenes and camera set-ups are listed in src/scenes/shots.h.
 // Walking handles steps and collision itself.
+#include "../campus/probes.h"
 #include "../scenes/scene.h"
 #include "../king/ui/overlay.h"
 #include "campus.h"
@@ -102,6 +103,9 @@ public:
         const std::string assets = AssetDirectory();
         mCampus.modelDirectory = assets + "/models";
         mCampus.Build(scene, mSettings.quality == RenderQuality::Low ? campus::Quality::Low : campus::Quality::High);
+        mTracer.Trace(scene, mCampus);
+        if (const char* points = std::getenv("KING_CAMPUS_PROBES")) // show the first few layers of light probes
+            mTracer.ShowPoints(scene, std::atoi(points), 0.16f);
         mBaker.day.Load((assets + "/day.hdr").c_str());
         mBaker.dusk.Load((assets + "/dusk.hdr").c_str());
         mSettings.sky = &mSky[0];
@@ -113,11 +117,9 @@ public:
         mSettings.cutoutAtlas = mCampus.modelDirectory + "/oak_leaves.png";
         mSettings.materials = { "limestone", "lawn", "paving", "granite", "asphalt", "bark", "wood", "bronze", "roof" };
 
-        const campus::ReflectionPlane* planes[2] = { &mCampus.pool, &mCampus.river };
-        for (int i = 0; i < 2; ++i)
-            mSettings.mirrors[i] = { planes[i]->point.y, planes[i]->boundsMin, planes[i]->boundsMax };
-        mSettings.mirrorCount = 2;
+        SetMirrors();
         mSettings.mirrorSkipIds = (1u << 11) | (1u << 5); // water and grass blades
+        mSettings.separateIds = (1u << 8) | (1u << 25);   // bark and limbs sway about their own foot
         
         // KING_CAMPUS_HOUR=21.5 makes captures reproducible.
         if (const char* wind = std::getenv("KING_CAMPUS_WIND"))
@@ -186,6 +188,21 @@ public:
         }
         else
             mWalker = cc->camera.Position();
+        // High above the ground nothing is near, and a further near plane keeps the
+        // thin layers of the lawns and paths apart.
+        PerspectiveParams lens = cc->camera.Perspective();
+        const float nearZ = std::clamp((cc->camera.Position().y - 12.0f) * 0.05f, 0.1f, 8.0f);
+        if (std::fabs(nearZ - lens.nearZ) > 0.02f * lens.nearZ)
+        {
+            lens.nearZ = nearZ;
+            cc->camera.SetPerspective(lens);
+        }
+        // A long lens on a still view: keep the finer trees a little further out.
+        mCampus.zoom = (mCampus.hasPool ? 1.0f : 1.4f) * std::tan(30.0f * kPi / 180.0f) / std::tan(cc->camera.Perspective().verticalFovRadians * 0.5f);
+        mSettings.zoom = mCampus.zoom;
+        // Weaker machines swap to simpler trees and props sooner.
+        mCampus.zoom *= mSettings.quality == RenderQuality::Low ? 0.5f : mSettings.quality == RenderQuality::Medium ? 0.75f : 1.0f;
+        mSettings.detailZoom = mCampus.zoom;
         mCampus.Update(scene, cc->camera.Position(), seconds); // detail levels and traffic
         // The nearest cars get contact shadows.
         auto& cars = mCampus.underCars;
@@ -233,8 +250,16 @@ public:
             mSettings.quality = static_cast<RenderQuality>((static_cast<uint32_t>(mSettings.quality) + 1u) % 3u);
     }
 
-    void ApplyShot(Scene& scene, float hour, bool fly, bool hold) override
+    void ApplyShot(Scene& scene, float hour, bool fly, bool hold, bool real) override
     {
+        const bool sunMoved = real == mCampus.hasPool;
+        if (sunMoved)
+        {
+            campus::UseRealSun(real);
+            mCampus.SetPool(scene, !real);
+            SetMirrors();
+            BuildGrassField();
+        }
         mPlaying = false;
         mFlying = fly;
         mFlyStart = mLastSeconds;
@@ -243,6 +268,8 @@ public:
             mWalker = cc->camera.Position();
         if (hour >= 0.0f && std::fabs(hour - mHours) > 0.001f)
             SetHours(scene, hour, true);
+        else if (sunMoved)
+            SetHours(scene, mHours, true);
     }
 
     void BuildUi(Scene& scene, ui::Overlay& ui) override
@@ -343,9 +370,11 @@ private:
         const float lamps = Smooth(5.0f, -1.0f, elevation);
         s.starBrightness = Smooth(-7.0f, -16.0f, elevation);
         s.siderealTime = (mHours + 0.5f) * (6.2831853f / 24.0f); // an evening in early autumn
-        s.exposure = day * 0.88f + golden * 0.95f + night * (1.55f + 0.20f * blue);
-        s.targetLuminance = day * 0.22f + golden * 0.17f + night * (0.045f + 0.03f * blue);
-        s.fogDensity = day * 0.0009f + golden * 0.0022f + night * 0.00012f;
+        // The photograph was exposed for the shaded front, a walk about the court is not.
+        const float shade = mCampus.hasPool ? 1.0f : 1.38f;
+        s.exposure = day * 1.02f * shade + golden * 0.95f + night * (1.55f + 0.20f * blue);
+        s.targetLuminance = day * (mCampus.hasPool ? 0.23f : 0.30f) + golden * 0.17f + night * (0.045f + 0.03f * blue);
+        s.fogDensity = day * 0.00014f + golden * 0.0022f + night * 0.00012f;
         s.bloomStrength = 0.045f + 0.035f * night;
         s.bloomThreshold = 1.25f;
 
@@ -376,6 +405,7 @@ private:
         const int next = mShown ^ 1;
         mSky[next].version = mSky[mShown].version;
         mBaker.Bake(mHours, mSky[next]);
+        Relight(next);
         Show(next);
         mSkyStale = false;
         mBakedAt = mLastSeconds;
@@ -391,7 +421,10 @@ private:
         const int next = mShown ^ 1;
         mSky[next].version = mSky[mShown].version;
         const float hours = mHours;
-        mBaking = std::async(std::launch::async, [this, next, hours] { mBaker.Bake(hours, mSky[next]); });
+        mBaking = std::async(std::launch::async, [this, next, hours] {
+            mBaker.Bake(hours, mSky[next]);
+            Relight(next);
+        });
         mSkyStale = false;
         mBakedAt = mLastSeconds;
 #endif
@@ -412,6 +445,22 @@ private:
     {
         mShown = which;
         mSettings.sky = &mSky[which];
+        mSettings.probes = &mProbes[which];
+    }
+
+    void Relight(int next)
+    {
+        if (!mTracer.Ready()) return;
+        mProbes[next].version = mProbes[next ^ 1].version;
+        mTracer.Relight(mSky[next], mSettings.keyDirection, mSettings.keyColor, mProbes[next]);
+    }
+
+    void SetMirrors()
+    {
+        mSettings.mirrorCount = 0;
+        for (const campus::ReflectionPlane* p : { &mCampus.pool, &mCampus.river })
+            if (p != &mCampus.pool || mCampus.hasPool)
+                mSettings.mirrors[mSettings.mirrorCount++] = { p->point.y, p->boundsMin, p->boundsMax };
     }
 
     void BuildGrassField()
@@ -438,6 +487,8 @@ private:
     mutable Float3 mWish{}; // walking asked for but not yet taken
     campus::SkyBaker mBaker;
     render::SkyProbe mSky[2];
+    campus::LightProbes mTracer;
+    render::ProbeVolume mProbes[2];
     int mShown = 0;
 #ifndef __EMSCRIPTEN__
     std::future<void> mBaking;

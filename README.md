@@ -3,6 +3,8 @@
 A real-time 3D engine in C++. It draws with Direct3D 11 on Windows, OpenGL on macOS and WebGL2 in
 the browser, from one set of engine sources and HLSL shaders. The main scene is Killian Court at MIT.
 
+Runs in a browser, no install: https://portfolio-smoky-five-ef3ssk9708.vercel.app/kingengine
+
 ![Killian Court in the afternoon](docs/images/day.jpg)
 ![Killian Court at night](docs/images/night.jpg)
 

@@ -43,17 +43,19 @@ set(KING_ENGINE_SOURCES
     src/king/scene/frustum.cpp
     src/king/time/time.cpp
     src/king/render/material.cpp
+    src/king/render/mesh_lod.cpp
     src/king/render/shader.cpp
     src/king/render/d3d11/shadows.cpp
     src/king/perf/perf_analyzer.cpp
     src/king/perf/gpu_profiler_d3d11.cpp
     src/scenes/scene_registry.cpp
+    src/scenes/room_scene.cpp
     src/scenes/spheres_scene.cpp
 )
 
 # The campus scene joins the build as soon as its sources exist.
 file(GLOB KING_CAMPUS_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/campus/*.cpp)
-file(GLOB KING_CAMPUS_SHADERS CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/assets/shaders/campus*.hlsl)
+file(GLOB KING_CAMPUS_SHADERS CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/assets/shaders/campus*.hlsl ${CMAKE_CURRENT_SOURCE_DIR}/assets/shaders/room.hlsl)
 
 # macOS and the web build the same engine sources over the layer in src/platform.
 if (NOT WIN32)

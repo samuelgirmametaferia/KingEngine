@@ -294,21 +294,97 @@ private:
         Float4 albedo{ 1, 1, 1, 1 };
         float roughness = 0.5f;
         float metallic = 0.0f;
-        PbrMaterial material{};
+        const PbrMaterial* material = nullptr; // owned by mMaterials, never freed or changed
+        uint64_t materialKey = 0;
         uint32_t lightMask = 0xFFFFFFFFu;
         uint32_t flags = 0;
 
         Float3 boundsCenter{ 0, 0, 0 };
         float boundsRadius = 0.0f;
-        uint32_t entity = 0;
+        uint32_t entity = kInvalidEntity;
+
+        // Worked out once and kept until the object moves or changes.
+        InstanceData inst{};
+        Float3 center{ 0, 0, 0 };
+        float radius = 0.0f;
+        uint32_t version = 0;      // changes whenever the object does
+        bool moved = false;        // stands somewhere else than a frame ago
+        Transform before{};        // where that was
+        int32_t merged = -1;       // the merged mesh it is drawn as part of
+        bool changes = false;      // not worth merging
     };
+
+    // Still objects that share a mesh with few others are copied into one mesh,
+    // with the surface of each vertex beside it: hundreds of draws become a handful.
+    struct MergedMesh
+    {
+        std::vector<uint32_t> items;
+        ID3D11Buffer* vb = nullptr;
+        ID3D11Buffer* surface = nullptr; // InstanceData from albedo on, per vertex
+        ID3D11Buffer* ib = nullptr;      // 32 bit, every level of every part
+        struct Level
+        {
+            uint32_t first = 0, count = 0;
+            float cell = 0.0f; // zero for the mesh as it was made
+        };
+        // The triangles of one area.
+        struct Part
+        {
+            AABB box;
+            std::vector<Level> levels; // coarser and coarser
+        };
+        std::vector<Part> parts;
+        uint32_t version = 0;
+        bool castsShadows = false;
+        uint32_t ids = 0;  // bit per surface number inside
+        bool stale = true;
+        void Release();
+    };
+    void MergeStill(ID3D11Device* device, uint32_t separateIds, uint32_t mirrorSkipIds);
+    void RebuildMerged(ID3D11Device* device, MergedMesh& m);
+    void DropMerged();
+    std::vector<MergedMesh> mMerged;
+    ID3D11Buffer* mMergedPlace = nullptr; // one instance at the origin
+    uint32_t mStillFrames = 0;
+
+    // Coarser versions of an instanced mesh, all in one 32 bit index buffer.
+    struct MeshLevels
+    {
+        ID3D11Buffer* ib = nullptr;
+        struct Level
+        {
+            uint32_t first = 0, count = 0;
+            float cell = 0.0f;
+        };
+        std::vector<Level> levels;
+    };
+    std::unordered_map<const Mesh*, MeshLevels> mLevels;
+    // How much of the scene one pixel covers at a metre away; 0 leaves every mesh whole.
+    struct Detail
+    {
+        const std::unordered_map<const Mesh*, MeshLevels>* levels = nullptr;
+        Float3 eye{};
+        float pixel = 0.0f;
+    };
+    static int LevelOf(const SnapshotItem& s, const Detail& detail);
+    // The coarsest level whose cells stay under the given size, or -1 for the mesh itself.
+    template <class Levels>
+    static int PickLevel(const Levels& levels, float size)
+    {
+        int pick = -1;
+        for (int i = 0; i < (int)levels.size() && levels[(size_t)i].cell <= size; ++i)
+            pick = i;
+        return pick;
+    }
 
     struct Batch
     {
         Mesh* mesh = nullptr;
+        int level = -1;
         uint32_t materialIndex = 0;
         uint32_t startInstance = 0;
         uint32_t instanceCount = 0;
+        float away = 0.0f; // squared distance to the nearest instance
     };
 
     struct PreparedFrame
@@ -337,10 +413,11 @@ private:
     void StartWorker();
     void StopWorker();
 
-    static void BuildSnapshot(Scene& scene, std::vector<SnapshotItem>& outItems);
+    void BuildSnapshot(Scene& scene, std::vector<SnapshotItem>& items, bool batchByTexture);
     void EnqueueBuild(std::vector<SnapshotItem>& items, const Frustum& frustum);
     bool ConsumeReadyFrame(PreparedFrame& outFrame);
-    static void BuildPreparedFrame(const std::vector<SnapshotItem>& items, const Frustum& frustum, PreparedFrame& outFrame);
+    static void BuildPreparedFrame(const std::vector<SnapshotItem>& items, const Frustum& frustum, PreparedFrame& outFrame, uint32_t skipIds, const Detail& detail);
+    static void BuildPreparedFrame(const std::vector<SnapshotItem>& items, const Frustum& frustum, PreparedFrame& outFrame) { BuildPreparedFrame(items, frustum, outFrame, 0u, Detail{}); }
 
 private:
     std::wstring mShaderPath;
@@ -383,8 +460,11 @@ private:
         uint64_t casters = 0; // meshes and where they stand
     };
     ShadowDrawn mShadowDrawn[3];
-    // Where everything stood a frame ago; the temporal filter follows what has moved.
-    std::unordered_map<uint32_t, Transform> mPlaces;
+    // One copy of every distinct material seen, so that objects can share a pointer.
+    std::unordered_map<uint64_t, std::unique_ptr<PbrMaterial>> mMaterials;
+    uint32_t mItemVersion = 0;
+    PreparedFrame mFrameScratch;
+    PreparedFrame mMirrorScratch;
     uint32_t mShadowFrame = 0;
 
         // Point shadow scratch (single cubemap)

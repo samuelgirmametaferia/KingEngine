@@ -72,7 +72,7 @@ void DrawCasters(ID3D11DeviceContext* dc, const std::vector<ShadowsD3D11::DrawBa
             }
         }
 
-        ID3D11Buffer* vbs[2] = { b.vb, instanceVB };
+        ID3D11Buffer* vbs[2] = { b.vb, b.place ? b.place : instanceVB };
         UINT strides[2] = { (UINT)sizeof(king::VertexPN), instanceStride };
         UINT offsets[2] = { 0u, 0u };
         dc->IASetVertexBuffers(0, 2, vbs, strides, offsets);
@@ -84,8 +84,8 @@ void DrawCasters(ID3D11DeviceContext* dc, const std::vector<ShadowsD3D11::DrawBa
 
         if (b.ib && b.indexCount > 0)
         {
-            dc->IASetIndexBuffer(b.ib, DXGI_FORMAT_R16_UINT, 0);
-            dc->DrawIndexedInstanced(b.indexCount, b.instanceCount, 0, 0, b.startInstance);
+            dc->IASetIndexBuffer(b.wideIb ? b.wideIb : b.ib, b.place || b.wideIb ? DXGI_FORMAT_R32_UINT : DXGI_FORMAT_R16_UINT, 0);
+            dc->DrawIndexedInstanced(b.indexCount, b.instanceCount, b.firstIndex, 0, b.startInstance);
         }
         else if (b.vertexCount > 0)
         {

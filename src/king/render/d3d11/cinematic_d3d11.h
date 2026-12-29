@@ -38,6 +38,7 @@ public:
         ID3D11ShaderResourceView* shadowMap = nullptr;
         ID3D11SamplerState* shadowSampler = nullptr;
         float cascadeInfo[4] = {};
+        bool drawMirror = true; // false to keep last frame's
         bool debugView = false; // show the lighting pass untouched
         ID3D11VertexShader* surfaceVS = nullptr;
         ID3D11InputLayout* surfaceLayout = nullptr;
@@ -46,9 +47,8 @@ public:
         // Draws the scene as seen by the camera, or its mirrored counterpart.
         std::function<void()> drawScene;
         std::function<void()> drawMirrored;
-        // Meshes that moved since the last frame: where each was, and its draw.
-        std::vector<Mat4x4> movedFrom;
-        std::function<void(size_t)> drawMoved;
+        // Meshes that moved since the last frame; empty when nothing did.
+        std::function<void()> drawMoved;
         const CutoutD3D11* cutout = nullptr; // alpha tested meshes, drawn after the solid ones
         std::function<void()> drawCutouts;
         std::function<void()> drawCutoutsMirrored;
@@ -64,6 +64,9 @@ public:
 
     // Which mirror the camera can see, or -1. Call before building the mirrored draw list.
     static int VisibleMirror(const CinematicSettings& settings, const View& view);
+    // Whether the mirror has to be drawn this frame. It is kept for a second frame unless
+    // the camera turned or jumped far enough to see past what it holds.
+    bool MirrorDue(int mirror, const View& view) const;
     static View Mirrored(const View& view, float height);
 
     void Render(RenderDeviceD3D11& device, const CinematicSettings& settings, const Frame& frame);
@@ -89,6 +92,7 @@ private:
     bool Create(ID3D11Device* device, Target& t, uint32_t w, uint32_t h, DXGI_FORMAT format, bool mips = false);
     bool CreateDepth(ID3D11Device* device, Target& t, uint32_t w, uint32_t h);
     void UploadSky(ID3D11DeviceContext* ctx, const SkyProbe& sky);
+    void UploadProbes(ID3D11DeviceContext* ctx, const ProbeVolume& probes);
     void LoadMaterials(const CinematicSettings& settings);
     void Pass(ID3D11DeviceContext* ctx, const char* entry, const Target& out, float z = 0.0f, float w = 0.0f,
               const Target* source = nullptr, bool additive = false);
@@ -119,6 +123,8 @@ private:
     Target mHistory[2], mBloom[kBloomLevels], mLuminance, mAdapted[2];
     Target mSkyMap, mSunSeen;
     uint32_t mSkyVersion = 0;
+    Target mProbes;
+    uint32_t mProbeVersion = 0;
     ID3D11Texture2D* mMaterialTex[3] = {}; // colour, normal, packed AO/rough/metal
     ID3D11ShaderResourceView* mMaterialSRV[3] = {};
     std::string mMaterialsLoaded;
@@ -129,6 +135,10 @@ private:
 
     Mat4x4 mPreviousViewProj;
     bool mHistoryValid = false;
+    int mMirrorShown = -1;     // which mirror the texture holds
+    uint32_t mMirrorFrame = 0; // and the frame it was drawn in
+    Mat4x4 mMirrorViewProj{};
+    View mMirrorView{};
     uint32_t mFrameIndex = 0;
 };
 

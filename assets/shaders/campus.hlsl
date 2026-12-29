@@ -19,6 +19,7 @@
 #define M_LEAF 9
 #define M_CARD 24 // leaf cards cut out of an atlas; the atlas colour arrives as the tint
 #define M_LIMB 25 // oak wood, textured by its own coordinates
+#define M_PROBE 26 // a marker for a light probe
 #define M_HEDGE 10
 #define M_WATER 11
 #define M_BRONZE 12
@@ -51,6 +52,7 @@ static const float WATER_Y = 0.12f;
 static const float RIVER_Y = -1.6f;
 static const float TERRACE_Y = 2.1f;
 static const float PIXEL_ANGLE = 0.0011f;
+static float gPixelAngle = 0.0011f; // the same for the lens in use
 
 // ---- noise -------------------------------------------------------------------
 static float Hash13(float3 p)
@@ -125,7 +127,7 @@ static float3 KeyColor(float3 sunDir)
 {
     // A low sun is pushed further toward amber than physics alone: golden hour should look it.
     float3 warm = lerp(float3(1.08f, 0.86f, 0.62f), float3(1.0f, 0.99f, 0.96f), smoothstep(0.18f, 0.52f, sunDir.y));
-    if (sunDir.y > -0.04f) return SunTransmittance(sunDir.y) * warm * (3.9f * smoothstep(-0.04f, 0.09f, sunDir.y));
+    if (sunDir.y > -0.04f) return SunTransmittance(sunDir.y) * warm * (3.45f * smoothstep(-0.04f, 0.09f, sunDir.y));
     return float3(0.17f, 0.25f, 0.45f) * smoothstep(0.04f, 0.2f, -sunDir.y);
 }
 
@@ -321,7 +323,7 @@ static float3 LawnColour(float3 p, float fw)
     g = lerp(g, float3(0.030f, 0.062f, 0.026f), smoothstep(0.55f, 0.80f, NoiseAA(p, 0.37f, fw)) * 0.6f); // clover
     g = lerp(g, g * float3(1.16f, 1.08f, 0.78f), smoothstep(0.45f, 0.80f, NoiseAA(p, 0.23f, fw)) * 0.5f); // thinner, sun-tired turf
     g = g * (1.0f + stripe * 0.24f + (tuft - 0.5f) * 0.45f);
-    g = g * float3(1.18f, 1.28f, 1.28f); // keeps shaded turf readable against the pale stone
+    g = g * float3(0.26f, 0.43f, 0.36f);
     return g;
 }
 
@@ -346,7 +348,7 @@ static float3 Weather(int id, float3 p, float3 n, float3 albedo, float streak, f
         float crown = max(step(19.0f, y) * step(y, 19.62f), step(20.1f, y) * step(y, 21.05f)) * step(y, 30.0f);
         albedo = lerp(albedo, float3(0.13f, 0.14f, 0.145f), crown * (0.35f + 0.4f * mid));
         // Verdigris from the copper on the stepped rings of the dome.
-        float ring = dome * step(38.6f, y) * step(y, 46.7f) * smoothstep(0.35f, 0.9f, n.y + (mid - 0.5f) * 0.6f);
+        float ring = dome * step(37.4f, y) * step(y, 38.6f) * smoothstep(0.35f, 0.9f, n.y + (mid - 0.5f) * 0.6f);
         albedo = lerp(albedo, float3(0.16f, 0.27f, 0.23f), ring * 0.75f);
     }
     return albedo;
@@ -356,7 +358,7 @@ static float3 Weather(int id, float3 p, float3 n, float3 albedo, float streak, f
 static float3 BladeColour(float3 g, float3 tint)
 {
     float3 blade = lerp(g, g * float3(1.20f, 1.12f, 0.80f), tint.x * tint.x);
-    return blade * (0.55f + 0.85f * tint.z) * (0.85f + 0.3f * tint.y);
+    return blade * (0.70f + 0.55f * tint.z) * (0.90f + 0.2f * tint.y);
 }
 
 static Surf MakeSurface(int id, float3 p, float3 n, float3 tint, float rough, float fw, float3 sunDir)
@@ -392,7 +394,7 @@ static Surf MakeSurface(int id, float3 p, float3 n, float3 tint, float rough, fl
         float mott = NoiseAA(p, 0.23f, fw);
         float mid = NoiseAA(p, 1.7f, fw);
         float grain = NoiseAA(p, 23.0f, fw);
-        float shade = 1.0f + (tone - 0.5f) * 0.20f * blockKeep + (mott - 0.5f) * 0.22f + (mid - 0.5f) * 0.14f + (grain - 0.5f) * 0.20f;
+        float shade = 1.0f + (tone - 0.5f) * 0.20f * blockKeep + (mott - 0.5f) * 0.12f + (mid - 0.5f) * 0.07f + (grain - 0.5f) * 0.20f;
         float warm = (Hash13(float3(col + 31.0f, row, 5.0f)) - 0.5f) * blockKeep;
         s.albedo = s.albedo * shade * float3(1.0f + warm * 0.06f, 1.0f, 1.0f - warm * 0.08f);
         // Streaks gather in places rather than running evenly along every wall.
@@ -415,7 +417,7 @@ static Surf MakeSurface(int id, float3 p, float3 n, float3 tint, float rough, fl
     else if (id == M_GLASS)
     {
         // Rooms follow the bays, which are wider behind the portico.
-        float bay = p.z > 66.0f && abs(p.x) < 22.5f ? 4.5f : 4.2f;
+        float bay = p.z > 66.0f && abs(p.x) < 22.5f ? 5.0f : 4.2f;
         float3 cell = float3(floor(p.x / bay + 0.5f), floor((p.y - 0.4f) / 4.1f), floor(p.z / 4.2f + 0.5f));
         float h = Hash13(cell + float3(11.0f, 5.0f, 2.0f));
         float lit = step(0.36f, h) * LampsOn(sunDir);
@@ -435,21 +437,21 @@ static Surf MakeSurface(int id, float3 p, float3 n, float3 tint, float rough, fl
         float slat = 1.0f - 0.3f * LineAA(GridDist(p.y, 0.16f), 0.03f, fw);
         float drawn = blind * step(0.42f, h);
         float shade = Hash13(sash + float3(2.0f, 8.0f, 4.0f));
-        s.albedo = float3(0.012f, 0.018f, 0.024f) + float3(0.20f, 0.19f, 0.165f) * (drawn * slat * (0.5f + 0.8f * shade));
+        s.albedo = float3(0.012f, 0.018f, 0.024f) + float3(0.09f, 0.09f, 0.085f) * (drawn * slat * (0.5f + 0.8f * shade));
         // Desks, lamps and shelving seen dimly through the lower panes.
         s.albedo = s.albedo + float3(0.035f, 0.028f, 0.020f) * (furn * (1.0f - drawn) * shade);
         // Slightly uneven panes catch the sky differently.
         float3 jitter = float3(Hash13(cell + float3(1.0f, 0.0f, 0.0f)), Hash13(cell + float3(0.0f, floor(p.y * 1.2f), 0.0f)), Hash13(cell + float3(0.0f, 0.0f, floor(u * 0.9f)))) - float3(0.5f, 0.5f, 0.5f);
         float3 pane = float3(floor(u / 0.62f), floor(p.y / 0.95f), ax * 5.0f);
-        jitter = jitter + (float3(Hash13(pane), Hash13(pane + float3(9.0f, 0.0f, 0.0f)), Hash13(pane + float3(0.0f, 0.0f, 9.0f))) - float3(0.5f, 0.5f, 0.5f)) * (0.6f * saturate(1.5f - fw * 3.0f));
+        jitter = jitter + (float3(Hash13(pane), Hash13(pane + float3(9.0f, 0.0f, 0.0f)), Hash13(pane + float3(0.0f, 0.0f, 9.0f))) - float3(0.5f, 0.5f, 0.5f)) * (0.3f * saturate(1.5f - fw * 3.0f));
         s.normal = normalize(n + jitter * 0.045f);
         s.rough = 0.05f;
     }
     else if (id == M_FRAME)
     {
-        s.albedo = float3(0.050f, 0.062f, 0.055f) * (0.85f + 0.3f * NoiseAA(p, 3.0f, fw));
-        s.rough = 0.45f;
-        s.metal = 0.4f;
+        s.albedo = float3(0.30f, 0.33f, 0.32f) * (0.85f + 0.3f * NoiseAA(p, 3.0f, fw));
+        s.rough = 0.6f;
+        s.metal = 0.0f;
     }
     else if (id == M_LAWN || id == M_BLADE)
     {
@@ -466,7 +468,8 @@ static Surf MakeSurface(int id, float3 p, float3 n, float3 tint, float rough, fl
         else
         {
             // Matched to the blades' average, so gaps between them never read as bare.
-            s.albedo = g * (0.75f + 0.5f * fine) * 1.02f;
+            s.albedo = g * (0.75f + 0.5f * fine) * 1.30f;
+            s.trans = 0.5f; // turf is all blades, and lights up from behind like them
             s.normal = Bump(p, n, 18.0f, 0.9f, fw);
             s.rough = 0.95f;
         }
@@ -723,7 +726,8 @@ static float3 Haze(float3 c, float3 p, float3 cam, float3 sunDir);
 static float PixelAO();
 #ifndef CAMPUS_CPU
 static float UnderCars(float3 p, float3 n);
-static void PbrApply(int id, float3 p, float3 n, float fw, inout Surf s);
+static float4 ProbeLight(float3 p, float3 n);
+static void PbrApply(int id, float3 p, float3 n, float3 V, float3 L, float dist, float fw, inout Surf s, inout float shadow);
 #endif
 #endif
 
@@ -735,11 +739,11 @@ static float3 ShadeSurface(int id, float3 p, float3 n, float3 tint, float rough,
     float3 V = toCam * (1.0f / max(dist, 0.0001f));
     if (id == M_SKY) return SkyColor(float3(-V.x, -V.y, -V.z), sunDir);
 
-    float fw = dist * PIXEL_ANGLE / max(abs(dot(n, V)), 0.3f);
+    float fw = dist * gPixelAngle / max(abs(dot(n, V)), 0.3f);
     Surf s = MakeSurface(id, p, n, tint, rough, fw, sunDir);
     s.albedo = s.albedo * detail; // scanned texture variation, (1,1,1) when absent
 #ifndef CAMPUS_CPU
-    PbrApply(id, p, n, fw, s);
+    PbrApply(id, p, n, V, KeyDir(sunDir), dist, fw, s, shadow);
 #endif
     float3 N = s.normal;
     float screenAo = PixelAO(); // occlusion of ambient light only
@@ -760,6 +764,16 @@ static float3 ShadeSurface(int id, float3 p, float3 n, float3 tint, float rough,
 
     float3 amb = AmbientLight(N, sunDir);
     float3 bounced = amb + GroundBounce(p, N);
+#ifndef CAMPUS_CPU
+    float4 probes = ProbeLight(p, normalize(N + n));
+    // Half way to the balance a camera would settle on for open shade.
+    probes.rgb = lerp(dot(probes.rgb, float3(0.3f, 0.6f, 0.1f)) * float3(1.07f, 1.0f, 0.90f), probes.rgb, 0.35f);
+    // Under dense crowns the grid finds almost no light; some always filters through.
+    probes.rgb = max(probes.rgb * 1.3f, dot(amb, float3(0.3f, 0.6f, 0.1f)) * float3(0.46f, 0.45f, 0.43f));
+    bounced = lerp(bounced, probes.rgb + float3(0.010f, 0.013f, 0.020f) * NightFactor(sunDir), probes.a);
+    // The probes know what stands around; only what is smaller than a metre is left.
+    ao = lerp(ao, s.ao * lerp(1.0f, screenAo, 0.9f) * underCar, probes.a);
+#endif
     float3 color = diff * bounced * ao;
     color = color + diff * bounced * (s.trans * 0.7f); // leaves and blades also pass on skylight
 
@@ -793,8 +807,10 @@ static float3 ShadeSurface(int id, float3 p, float3 n, float3 tint, float rough,
         if (id == M_GLASS)
         {
             // Glazing reflects the sky above and the court (trees, stone, lawn) below.
-            float treeline = 0.02f + 0.09f * Noise3(float3(r.x * 9.0f + p.x * 0.11f, 1.0f, r.z * 9.0f + p.z * 0.11f));
-            float3 ground = AmbientLight(float3(0.0f, 0.2f, -1.0f), sunDir) * 0.3f;
+            // Trees stand to either side; only the middle of the front sees past them.
+            float trees0 = p.z > 66.0f ? 0.30f * smoothstep(5.0f, 9.0f, abs(p.x)) + 0.02f : 0.22f;
+            float treeline = trees0 + (0.09f + 0.5f * trees0) * Noise3(float3(r.x * 9.0f + p.x * 0.11f, 1.0f, r.z * 9.0f + p.z * 0.11f));
+            float3 ground = AmbientLight(float3(0.0f, 0.2f, -1.0f), sunDir) * float3(0.11f, 0.13f, 0.09f);
             // Panes are never quite plumb, which tips them towards more or less sky.
             float3 up = normalize(float3(r.x, r.y + 0.22f, r.z));
             if (hasRefl <= 0.0f)
@@ -802,10 +818,11 @@ static float3 ShadeSurface(int id, float3 p, float3 n, float3 tint, float rough,
                 // The sky behind the viewer is rarely one flat blue: broad bright
                 // shapes of cloud slide across neighbouring panes.
                 float cloud = smoothstep(0.45f, 0.75f, Noise3(float3(r.x * 3.2f + p.x * 0.09f, r.y * 5.0f + p.y * 0.12f, r.z * 3.2f)));
-                float3 above = Reflection(up, sunDir, s.rough) * (1.0f + 1.1f * cloud);
+                float3 above = Reflection(up, sunDir, s.rough);
+                above = lerp(dot(above, float3(0.3f, 0.6f, 0.1f)) * float3(0.92f, 1.0f, 1.10f), above, 0.35f) * (1.0f + 1.1f * cloud); // old glass is grey
                 env = lerp(ground, above, smoothstep(treeline - 0.05f, treeline + 0.05f, r.y));
             }
-            Fe = float3(0.27f, 0.29f, 0.32f) + float3(0.70f, 0.70f, 0.70f) * fv;
+            Fe = float3(0.085f, 0.085f, 0.085f) + float3(0.85f, 0.85f, 0.85f) * fv;
         }
         if (id == M_WATER) Fe = float3(0.10f, 0.11f, 0.12f) + float3(0.85f, 0.85f, 0.85f) * pow(1.0f - ndv, 3.0f);
         // Looking down into the river shows its dark body; the far water mirrors.
@@ -940,12 +957,16 @@ cbuffer FrameCB : register(b5)
     float4 gLampRgb[24];
     float4 gStars;    // x local sidereal time in radians
     float4 gCars[32]; // xz position, zw half length along the heading
-    float4 gCarCount;
+    float4 gCarCount; // x cars, y how much longer the lens is than usual
+    float4 gOutput;   // size of the finished picture, laid out like gScreen
+    float4 gJitter;   // xy camera offset in pixels, z texture level bias, w gScreen / gOutput
+    row_major float4x4 gMirrorViewProj; // the camera when the mirror was last drawn
 };
 
 Texture2D<float4> gReflectionMap : register(t10); // mirrored view, with mips
 Texture2D<float4> gAoMap : register(t11);         // r occlusion, g distance
 Texture2D<float4> gSkyMap : register(t12);        // lat-long radiance, rough levels in the mips
+Texture2DArray<float4> gProbeMap : register(t9);  // light probes, see ProbeVolume in cinematic.h
 Texture2D<float4> gStarMap : register(t4);        // star brightness, square root, celestial lat-long
 SamplerState gWrapSampler : register(s6);         // anisotropic, repeating
 SamplerState gClampSampler : register(s7);
@@ -1015,6 +1036,32 @@ static float3 SkyColor(float3 d, float3 sunDir)
         sky += float3(0.07f, 0.08f, 0.11f) * (pow(saturate(mm), 2500.0f) * gSun.w);
     }
     return sky;
+}
+
+static float3 ProbeLayer(float2 uv, float layer, float3 n)
+{
+    float s = layer * 4.0f;
+    float3 c = gProbeMap.SampleLevel(gClampSampler, float3(uv, s), 0.0f).rgb + gProbeMap.SampleLevel(gClampSampler, float3(uv, s + 1.0f), 0.0f).rgb * n.x
+             + gProbeMap.SampleLevel(gClampSampler, float3(uv, s + 2.0f), 0.0f).rgb * n.y + gProbeMap.SampleLevel(gClampSampler, float3(uv, s + 3.0f), 0.0f).rgb * n.z;
+    return c;
+}
+
+// All the light that reaches p other than straight from the sun: xyz irradiance / pi,
+// w how far inside the grid of probes the point is.
+static float4 ProbeLight(float3 p, float3 n)
+{
+    if (gCarCount.z < 0.5f) return float4(0.0f, 0.0f, 0.0f, 0.0f);
+    float2 cell = (p.xz + float2(76.0f, 100.0f)) * 0.25f;
+    float2 edge = min(cell, float2(38.0f, 57.0f) - cell);
+    float inside = saturate(min(edge.x, edge.y) * 0.5f);
+    if (inside <= 0.0f) return float4(0.0f, 0.0f, 0.0f, 0.0f);
+    // Stand off the surface, so a wall is not lit by the probe behind it.
+    float3 q = p + n * 2.0f;
+    float2 uv = ((q.xz + float2(76.0f, 100.0f)) * 0.25f + 0.5f) / float2(39.0f, 58.0f);
+    float layer = min((sqrt(5.29f + 2.6f * max(q.y - 1.0f, 0.0f)) - 2.3f) / 1.3f, 6.999f);
+    float low = floor(layer);
+    float3 c = lerp(ProbeLayer(uv, low, n), ProbeLayer(uv, low + 1.0f, n), layer - low);
+    return float4(max(c, float3(0.0f, 0.0f, 0.0f)), inside);
 }
 
 static float3 AmbientLight(float3 n, float3 sunDir)
@@ -1087,7 +1134,8 @@ static float3 Haze(float3 c, float3 p, float3 cam, float3 sunDir)
 {
     float3 d = p - cam;
     float dist = length(d);
-    float f = 1.0f - exp(-max(dist - 60.0f, 0.0f) * 0.00085f);
+    // Most of the haze lies low, so a view from high up looks through less of it.
+    float f = 1.0f - exp(-max(dist - 150.0f, 0.0f) * lerp(0.0006f, 0.00022f, smoothstep(50.0f, 200.0f, cam.y)));
     float3 h = SkyProbe(normalize(float3(d.x, abs(d.y) * 0.3f + 0.03f * dist, d.z)), 4.0f);
     // Middle distances turn blue before they pale into the horizon.
     h = h * lerp(float3(0.62f, 0.78f, 1.0f), float3(1.0f, 1.0f, 1.0f), smoothstep(0.25f, 0.9f, f));
@@ -1181,9 +1229,9 @@ VSOut VSMain(VSIn v)
 // Cars, boats and birds are drawn a second time to record how far each pixel of
 // them came since the last frame, for the temporal filter. The camera's own part
 // of that motion it works out from depth, so this measures the object's alone.
+// The rows that normally hold the normal matrix hold last frame's world matrix here.
 cbuffer MovedCB : register(b8)
 {
-    row_major float4x4 gPrevWorld;
     row_major float4x4 gPrevView;
 };
 
@@ -1200,7 +1248,8 @@ MovedOut VSMoved(VSIn v)
     float4 wpos = WorldPos(v);
     o.pos = mul(wpos, gViewProj);
     o.now = mul(wpos, gPrevView);
-    o.before = mul(mul(float4(v.pos, 1.0f), gPrevWorld), gPrevView);
+    float4 was = v.pos.x * v.nRow0 + v.pos.y * v.nRow1 + v.pos.z * v.nRow2 + v.nRow3;
+    o.before = mul(float4(was.xyz, 1.0f), gPrevView);
     return o;
 }
 
@@ -1277,9 +1326,9 @@ static float2 CardKeep(float level, float3 origin)
 {
     if (level < 0.1f || level > 0.9f) return float2(0.0f, 1.0f);
     float2 to = float2(origin.x - gCameraPos.x, origin.z - gCameraPos.z);
-    float d = sqrt(dot(to, to) + gCameraPos.y * gCameraPos.y * 0.25f);
-    float mid = smoothstep(22.0f, 30.0f, d);
-    float far = smoothstep(60.0f, 76.0f, d);
+    float d = sqrt(dot(to, to) + gCameraPos.y * gCameraPos.y * 0.25f) / max(gCarCount.w, 0.01f);
+    float mid = smoothstep(13.0f, 18.0f, d);
+    float far = smoothstep(34.0f, 44.0f, d);
     if (level < 0.4f) return float2(0.0f, 1.0f - mid);
     if (level < 0.6f) return float2(1.0f - mid, 1.0f - far);
     return float2(1.0f - far, 1.0f);
@@ -1306,6 +1355,8 @@ CardOut VSCardMain(CardIn v)
     o.flags = v.flags;
     o.card = v.card;
     o.keep = CardKeep(v.rm.y, v.iRow3.xyz);
+    // A level that shows no pixel at this distance only casts the shadow.
+    if (o.keep.x >= o.keep.y) o.pos = float4(0.0f, 0.0f, -1.0f, 1.0f);
     return o;
 }
 
@@ -1340,11 +1391,25 @@ CardShadowOut VSCardShadow(CardIn v)
 // Sharp close to, a level softer far off, where fine holes would sparkle.
 static float CardBias(float3 wpos)
 {
-    return lerp(-0.2f, 0.9f, smoothstep(5.0f, 24.0f, length(wpos - gCameraPos)));
+    return lerp(-0.4f, 0.1f, smoothstep(5.0f, 24.0f, length(wpos - gCameraPos) / max(gCarCount.y, 0.01f)));
+}
+
+// Further off, one card stands for a spray whose leaves are far smaller than those in the
+// picture. Each cell of a fine grid plays one leaf: x and y are its random numbers, z how
+// strongly it shows (nothing close to, or where a leaf is smaller than a pixel).
+static float3 LeafCell(float2 uv, float level, float leaf)
+{
+    if (leaf <= 0.0f || level < 0.2f) return float3(0.5f, 0.5f, 0.0f);
+    float cells = level < 0.7f ? 78.0f : 118.0f; // leaves of about 6 cm
+    float2 at = uv * cells;
+    at += 0.45f * float2(sin(at.y * 2.3f), sin(at.x * 2.7f));
+    float2 size = fwidth(uv) * cells;
+    float2 cell = floor(at);
+    return float3(Hash13(float3(cell.x, cell.y, 3.0f)), Hash13(float3(cell.x, cell.y, 8.0f)), 1.0f - smoothstep(0.7f, 1.6f, max(size.x, size.y)));
 }
 
 // `own` is the card's random number; pass 1 to keep every card.
-static float4 CardCut(float2 uv, float2 pixel, float2 keep, float3 wpos, float own, float leaf)
+static float4 CardCut(float2 uv, float2 pixel, float2 keep, float3 wpos, float own, float leaf, float level)
 {
     float4 texel = gCardAtlas.SampleBias(gCardSampler, uv, CardBias(wpos));
     // A card seen edge on smears into a streak; thin it away instead.
@@ -1353,7 +1418,8 @@ static float4 CardCut(float2 uv, float2 pixel, float2 keep, float3 wpos, float o
     float open = abs(dot(face, normalize(toCard))) * 2.5f;
     // Looking up into a crown, some of the near cards step aside to let the sky in.
     float up = smoothstep(0.30f, 0.75f, normalize(toCard).y) * (1.0f - smoothstep(18.0f, 30.0f, length(toCard)));
-    if (leaf > 0.0f) clip(texel.a - 0.5f);
+    float3 bit = LeafCell(uv, level, leaf);
+    if (leaf > 0.0f) clip(texel.a - 0.5f - (bit.x < 0.24f ? bit.z : 0.0f));
     // The pattern steps every frame so the temporal filter averages it away.
     float2 cell = pixel + 5.588238f * floor(frac(gEye.w * 7.5f) * 8.0f);
     float noise = frac(52.9829189f * frac(dot(cell, float2(0.06711056f, 0.00583715f))));
@@ -1361,7 +1427,7 @@ static float4 CardCut(float2 uv, float2 pixel, float2 keep, float3 wpos, float o
     return texel;
 }
 
-void PSCardDepth(CardOut i) { CardCut(i.card.xy, i.pos.xy, i.keep, i.wpos, i.card.w, i.card.z); }
+void PSCardDepth(CardOut i) { CardCut(i.card.xy, i.pos.xy, i.keep, i.wpos, i.card.w, i.card.z, i.rm.y); }
 
 void PSCardShadow(CardShadowOut i)
 {
@@ -1374,10 +1440,13 @@ void PSCardShadow(CardShadowOut i)
 static float3 CardColor(float3 texel, float light, float hue, float3 tint)
 {
     float grey = dot(texel, float3(0.30f, 0.59f, 0.11f));
+    // The scan is evenly lit; leaves on a tree turn every way and shade one another.
+    texel *= clamp(pow(max(grey, 0.004f) / 0.075f, 0.8f), 0.35f, 2.2f) * (0.6f + 0.8f * frac(hue * 41.3f));
+    grey = dot(texel, float3(0.30f, 0.59f, 0.11f));
     float3 c = lerp(texel, grey * float3(1.08f, 1.02f, 0.70f), 0.30f);
     float3 lean = lerp(float3(0.82f, 0.94f, 0.92f), float3(1.04f, 1.02f, 0.90f), hue);
     lean = lerp(lean, float3(1.45f, 1.22f, 0.66f), smoothstep(0.86f, 1.0f, hue));
-    return c * lean * (light * 2.0f) * tint;
+    return c * lean * (light * 2.0f) * tint * float3(0.56f, 0.60f, 0.62f);
 }
 
 // Light the side that is seen: bent normals point out of the crown, which on the
@@ -1440,6 +1509,8 @@ VSOut VSGrass(uint vid : SV_VertexID, uint iid : SV_InstanceID)
     float longness = saturate((nominal - 0.06f) / 0.09f);
     float clump = Noise3(base * 2.3f);
     float height = nominal * 1.05f * (0.75f + 0.35f * h0 + 0.3f * t0) * (0.75f + 0.5f * clump) * fade;
+    // Through a long lens the same blades stand many pixels tall; a mown lawn reads as a carpet.
+    height *= lerp(1.0f, 0.55f, saturate((gCarCount.y - 1.1f) * 2.0f));
     // Fewer blades further out, each wider, so the lawn keeps its cover.
     float width = 0.0058f * min(1.0f / sqrt(keep), 5.0f) * (0.75f + 0.5f * h1);
 
@@ -1496,6 +1567,10 @@ static float2 Vogel(int i, int count)
 
 static float gThinSurface; // set for grass, which is too fine to show a soft edge
 
+// The pixel being shaded, which turns the shadow taps.
+static float2 gShadowPixel = float2(0.0f, 0.0f);
+static float2 Turned(float2 v, float2 cs) { return float2(v.x * cs.x - v.y * cs.y, v.x * cs.y + v.y * cs.x); }
+
 static float SoftShadow(float3 wpos, float3 N, float3 L, int c)
 {
     float texel = gCascadeInfo[c];
@@ -1516,29 +1591,40 @@ static float SoftShadow(float3 wpos, float3 N, float3 L, int c)
         return lit * 0.25f;
     }
 
+    // The pattern turns from pixel to pixel and frame to frame, and the temporal filter
+    // joins the turns up, so a few taps do the work of many.
+    float turn = 6.2831853f * frac(52.9829189f * frac(dot(gShadowPixel + 5.588238f * floor(frac(gEye.w * 7.5f) * 8.0f), float2(0.06711056f, 0.00583715f))));
+    float2 cs = float2(cos(turn), sin(turn));
     float blockers = 0.0f;
     float count = 0.0f;
-    for (int s = 0; s < 8; ++s)
+    for (int s = 0; s < 6; ++s)
     {
-        float d = gShadowMap.SampleLevel(gShadowSamplerPoint, float3(uv + Vogel(s, 8) * (0.55f * uvPerMetre), (float)c), 0.0f).r;
+        float d = gShadowMap.SampleLevel(gShadowSamplerPoint, float3(uv + Turned(Vogel(s, 6), cs) * (0.55f * uvPerMetre), (float)c), 0.0f).r;
         if (d < depth)
         {
             blockers += d;
             count += 1.0f;
         }
     }
+    if (count < 0.5f)
+    {
+        float edge = 0.0f;
+        for (int e = 0; e < 3; ++e)
+            edge += gShadowMap.SampleCmpLevelZero(gShadowSamplerLinear, float3(uv + Turned(Vogel(e, 3), cs) * (max(texel * 1.4f, 0.035f) * uvPerMetre), (float)c), depth);
+        return edge / 3.0f;
+    }
     // The sun is half a degree wide; a slightly wider one reads softer and calmer.
     float penumbra = count > 0.0f ? (ndc.z - blockers / count) * gCascadeInfo.w * 0.022f : 0.0f;
     float radius = clamp(penumbra, max(texel * 1.4f, 0.035f), 0.75f) * uvPerMetre;
     float sum = 0.0f;
     for (int s = 0; s < 16; ++s)
-        sum += gShadowMap.SampleCmpLevelZero(gShadowSamplerLinear, float3(uv + Vogel(s, 16) * radius, (float)c), depth);
+        sum += gShadowMap.SampleCmpLevelZero(gShadowSamplerLinear, float3(uv + Turned(Vogel(s, 16), cs) * radius, (float)c), depth);
     // Under a tree the light comes through many small gaps. Sixteen taps miss most of
     // them and leave blotches, so partly lit points far from their casters take more.
     if (sum < 1.0f || sum > 15.0f || radius < 0.09f * uvPerMetre) return sum / 16.0f;
     float more = 0.0f;
     for (int e = 0; e < 20; ++e)
-        more += gShadowMap.SampleCmpLevelZero(gShadowSamplerLinear, float3(uv + Vogel(e, 20).yx * radius, (float)c), depth);
+        more += gShadowMap.SampleCmpLevelZero(gShadowSamplerLinear, float3(uv + Turned(Vogel(e, 20).yx, cs) * radius, (float)c), depth);
     return (sum + more) / 36.0f;
 }
 
@@ -1592,7 +1678,7 @@ static float PbrLayerOf(int id, out float repeat, out float colour, out float bu
     repeat = 2.0f;
     colour = 0.5f;
     bump = 1.0f;
-    if (id == M_STONE || id == M_TRIM) { repeat = 3.1f; colour = 0.4f; bump = 0.6f; return 0.0f; }
+    if (id == M_STONE || id == M_TRIM) { repeat = 3.1f; colour = 0.15f; bump = 0.6f; return 0.0f; }
     if (id == M_LAWN) { repeat = 2.6f; colour = 0.18f; bump = 1.0f; return 1.0f; }
     if (id == M_PAVER) { repeat = 2.6f; colour = 0.55f; bump = 1.0f; return 2.0f; }
     if (id == M_GRANITE) { repeat = 2.4f; colour = 0.35f; bump = 0.7f; return 3.0f; }
@@ -1606,7 +1692,58 @@ static float PbrLayerOf(int id, out float repeat, out float colour, out float bu
 static float PbrAmount() { return gToggles2.x; }
 
 // Triplanar colour, normal and roughness/occlusion from the material arrays.
-static void PbrApply(int id, float3 p, float3 n, float fw, inout Surf s)
+static float HeightAt(float3 p, float3 n, float k, float layer, float level)
+{
+    float2 uv = n.x > max(n.y, n.z) ? float2(p.z, -p.y) : n.y > n.z ? float2(p.x, p.z) : float2(p.x, -p.y);
+    return gMatArm.SampleLevel(gWrapSampler, float3(uv * k, layer), level).b;
+}
+
+// Displacement: the surface is solid below its highest points, so the view ray is
+// followed down into the height map to where it really lands. Returns that point, and
+// takes the sun from places a ridge or an edge of stone stands in front of.
+static float3 Displace(int id, float3 p, float3 n, float3 V, float3 L, float dist, float fw, float k, float layer, inout float shadow)
+{
+    float depth = id == M_BARK ? 0.040f : id == M_PAVER || id == M_GRANITE ? 0.014f : id == M_ROAD ? 0.012f : id == M_STONE || id == M_TRIM ? 0.013f : 0.0f;
+    depth *= 1.0f - smoothstep(9.0f, 18.0f, dist);
+    if (depth <= 0.0002f) return p;
+    if (id == M_BARK) depth *= 1.0f - smoothstep(3.0f, 4.5f, p.y);
+    float3 m = abs(n);
+    float level = max(log2(max(fw * k * 1024.0f, 1.0f)) - 0.5f, 0.0f);
+    float3 along = V * (-1.0f / max(dot(n, V), 0.22f)); // one metre down
+    along += n * -dot(along, n);                         // the part that slides over the surface
+    const int steps = 10;
+    float was = 0.0f;
+    float at = 0.0f;
+    float floorWas = 0.0f;
+    float ground = 0.0f;
+    for (int i = 0; i <= steps; ++i)
+    {
+        at = depth * (float)i / (float)steps;
+        ground = (1.0f - HeightAt(p + along * at, m, k, layer, level)) * depth;
+        if (at >= ground) break;
+        was = at;
+        floorWas = ground;
+    }
+    float before = floorWas - was;
+    float after = at - ground;
+    at = lerp(was, at, saturate(before / max(before + after, 0.00001f)));
+    float3 hit = p + along * at;
+    float rise = dot(n, L);
+    if (shadow > 0.0f && rise > 0.02f)
+    {
+        float3 slide = (L - n * rise) / max(rise, 0.15f);
+        float dark = 0.0f;
+        for (int j = 1; j <= 4; ++j)
+        {
+            float up = at * (float)j / 4.0f;
+            dark = max(dark, (at - up) - (1.0f - HeightAt(hit + slide * up, m, k, layer, level)) * depth);
+        }
+        shadow *= 1.0f - saturate(dark / depth * 4.0f) * 0.8f;
+    }
+    return hit;
+}
+
+static void PbrApply(int id, float3 p, float3 n, float3 V, float3 L, float dist, float fw, inout Surf s, inout float shadow)
 {
     float repeat, colour, bump;
     float layer = PbrLayerOf(id, repeat, colour, bump);
@@ -1616,6 +1753,7 @@ static void PbrApply(int id, float3 p, float3 n, float fw, inout Surf s)
     w = w * w;
     w = w * (1.0f / max(w.x + w.y + w.z, 0.001f));
     float k = 1.0f / repeat;
+    p = Displace(id, p, n, V, L, dist, fw, k, layer, shadow);
     float3 ux = float3(float2(p.z, -p.y) * k, layer);
     float3 uy = float3(float2(p.x, p.z) * k, layer);
     float3 uz = float3(float2(p.x, -p.y) * k, layer);
@@ -1626,7 +1764,7 @@ static void PbrApply(int id, float3 p, float3 n, float fw, inout Surf s)
         uy.x = 0.19f + 0.38f * abs(frac(p.x * 0.3f) * 2.0f - 1.0f);
     }
 
-    float3 c = gMatColor.Sample(gWrapSampler, ux).rgb * w.x + gMatColor.Sample(gWrapSampler, uy).rgb * w.y + gMatColor.Sample(gWrapSampler, uz).rgb * w.z;
+    float3 c = gMatColor.SampleBias(gWrapSampler, ux, gJitter.z).rgb * w.x + gMatColor.SampleBias(gWrapSampler, uy, gJitter.z).rgb * w.y + gMatColor.SampleBias(gWrapSampler, uz, gJitter.z).rgb * w.z;
     float3 mean = gMatColor.SampleLevel(gWrapSampler, float3(0.5f, 0.5f, layer), 16.0f).rgb;
     float limb = id == M_BARK ? smoothstep(3.0f, 4.5f, p.y) : 0.0f;
     c = lerp(c, mean, 0.85f * limb);
@@ -1639,7 +1777,7 @@ static void PbrApply(int id, float3 p, float3 n, float fw, inout Surf s)
         // The scan is a tanner stone than this one and its joints are faint at a
         // distance: keep its blocks, take out most of its hue and deepen the joints.
         float l = dot(c, float3(0.3f, 0.6f, 0.1f));
-        float deep = min(l / max(dot(mean, float3(0.3f, 0.6f, 0.1f)), 0.02f), 1.15f);
+        float deep = lerp(1.0f, min(l / max(dot(mean, float3(0.3f, 0.6f, 0.1f)), 0.02f), 1.15f), 0.6f);
         c = lerp(float3(l, l, l), c, 0.45f) * (deep * sqrt(deep));
         ratio = ratio * deep;
     }
@@ -1648,28 +1786,34 @@ static void PbrApply(int id, float3 p, float3 n, float fw, inout Surf s)
     // The bronze scan is painted green and the planks a dead grey: take only their
     // wear, and keep the hues the bench and doors were given.
     if (id == M_BRONZE || id == M_WOOD) c = s.albedo / max(level, 0.001f) * dot(c, float3(0.3f, 0.6f, 0.1f));
-    s.albedo = lerp(s.albedo * lerp(float3(1.0f, 1.0f, 1.0f), float3(1.0f, 1.0f, 1.0f) * dot(ratio, float3(0.3f, 0.6f, 0.1f)), 0.75f), c * level, colour);
+    s.albedo = lerp(s.albedo * lerp(float3(1.0f, 1.0f, 1.0f), float3(1.0f, 1.0f, 1.0f) * dot(ratio, float3(0.3f, 0.6f, 0.1f)), id == M_STONE || id == M_TRIM ? 0.7f - 0.55f * smoothstep(0.01f, 0.06f, fw) : 0.75f), c * level, colour);
 
     // Surface gradients from each projection; the maps use the OpenGL green-up convention.
-    float2 tx = gMatNormal.Sample(gWrapSampler, ux).xy * 2.0f - 1.0f;
-    float2 ty = gMatNormal.Sample(gWrapSampler, uy).xy * 2.0f - 1.0f;
-    float2 tz = gMatNormal.Sample(gWrapSampler, uz).xy * 2.0f - 1.0f;
+    float2 tx = gMatNormal.SampleBias(gWrapSampler, ux, gJitter.z).xy * 2.0f - 1.0f;
+    float2 ty = gMatNormal.SampleBias(gWrapSampler, uy, gJitter.z).xy * 2.0f - 1.0f;
+    float2 tz = gMatNormal.SampleBias(gWrapSampler, uz, gJitter.z).xy * 2.0f - 1.0f;
     float3 bend = float3(0.0f, tx.y, tx.x) * w.x + float3(ty.x, 0.0f, -ty.y) * w.y + float3(tz.x, tz.y, 0.0f) * w.z;
     s.normal = normalize(s.normal + bend * bump);
 
-    float3 arm = gMatArm.Sample(gWrapSampler, ux).rgb * w.x + gMatArm.Sample(gWrapSampler, uy).rgb * w.y + gMatArm.Sample(gWrapSampler, uz).rgb * w.z;
+    float3 arm = gMatArm.SampleBias(gWrapSampler, ux, gJitter.z).rgb * w.x + gMatArm.SampleBias(gWrapSampler, uy, gJitter.z).rgb * w.y + gMatArm.SampleBias(gWrapSampler, uz, gJitter.z).rgb * w.z;
     float3 armMean = gMatArm.SampleLevel(gWrapSampler, float3(0.5f, 0.5f, layer), 16.0f).rgb;
     arm = lerp(arm, armMean, 0.85f * limb);
     s.ao *= lerp(1.0f, arm.r / max(armMean.r, 0.05f), 0.8f);
     s.rough = clamp(s.rough * lerp(1.0f, arm.g / max(armMean.g, 0.05f), 0.8f), 0.08f, 1.0f);
 }
 
-static float ScreenOcclusion(float2 pixel, float dist)
+// Occlusion was measured on the last frame, so look up where this point was then.
+static float ScreenOcclusion(float3 wpos)
 {
     if (gToggles.z < 0.5f) return 1.0f;
+    float4 was = mul(float4(wpos, 1.0f), gPrevViewProj);
+    float2 uv = was.xy / max(was.w, 0.001f) * float2(0.5f, -0.5f) + 0.5f;
+    if (was.w <= 0.0f || uv.x < 0.0f || uv.x > 1.0f || uv.y < 0.0f || uv.y > 1.0f) return 1.0f;
+    float dist = length(gCameraPos - wpos);
     float2 half0 = floor(gScreen.xy * 0.5f);
-    float2 base = floor(pixel * 0.5f - 0.5f);
-    float2 f = pixel * 0.5f - 0.5f - base;
+    float2 at = uv * half0 - 0.5f;
+    float2 base = floor(at);
+    float2 f = at - base;
     float sum = 0.0f;
     float weight = 0.0f;
     for (int y = 0; y < 2; ++y)
@@ -1677,15 +1821,17 @@ static float ScreenOcclusion(float2 pixel, float dist)
         {
             float2 t = gAoMap.SampleLevel(gClampSampler, (base + float2((float)x + 0.5f, (float)y + 0.5f)) / half0, 0.0f).rg;
             float w = (x == 0 ? 1.0f - f.x : f.x) * (y == 0 ? 1.0f - f.y : f.y);
-            w = w / (0.02f + abs(t.g - dist) / (0.02f * dist + 0.05f));
+            w = w / (0.02f + abs(t.g - dist) / (0.02f * dist + 0.1f));
             sum += t.r * w;
             weight += w;
         }
-    return sum / max(weight, 0.00001f);
+    // A point nothing matches was hidden last frame: call it open.
+    return lerp(1.0f, sum / max(weight, 0.00001f), saturate(weight * 2.0f));
 }
 
 float4 PSMain(VSOut i) : SV_TARGET
 {
+    gPixelAngle = PIXEL_ANGLE / max(gCarCount.y, 0.01f);
     float3 N = normalize(i.nrm);
     int id = (int)(i.albedo.a + 0.5f);
     float3 detail = float3(1.0f, 1.0f, 1.0f);
@@ -1694,19 +1840,23 @@ float4 PSMain(VSOut i) : SV_TARGET
     float dist = length(gCameraPos - i.wpos);
     float shadow = 1.0f;
     gThinSurface = id == M_BLADE ? 1.0f : 0.0f;
+    gShadowPixel = i.pos.xy;
     if ((i.flags & 1u) != 0u && id != M_SKY) shadow = ShadowVisibility(i.wpos, N, KeyDir(sunDir));
     shadow = lerp(shadow, 1.0f, 0.7f * LampsOn(sunDir)); // moon shadows stay faint under city light
+    if (id == M_PROBE) { shadow = 0.0f; id = M_PAINT; } // light probe markers show stored light only
     // KING_SHADOW_DEBUG=1: the shadow factor alone, for tests/shadow_rotation.py.
     if (gCascadeSplitsNdc.w > 0.5f) return float4(shadow.xxx * 0.8f + 0.1f, 1.0f);
-    gPixelOcclusion = ScreenOcclusion(i.pos.xy, dist);
+    gPixelOcclusion = ScreenOcclusion(i.wpos);
 
     float3 refl = float3(0.0f, 0.0f, 0.0f);
     float hasRefl = 0.0f;
     if (id == M_WATER && gToggles.w > 0.5f && abs(i.wpos.y - gKey.w) < 0.3f)
     {
-        float fw = dist * PIXEL_ANGLE / max(abs(gCameraPos.y - i.wpos.y) / dist, 0.3f);
+        float fw = dist * gPixelAngle / max(abs(gCameraPos.y - i.wpos.y) / dist, 0.3f);
         float3 wn = WaterNormal(i.wpos, N, fw);
-        float2 uv = i.pos.xy * gScreen.zw;
+        // The mirror is drawn every other frame: look where this water was then.
+        float4 seen = mul(float4(i.wpos, 1.0f), gMirrorViewProj);
+        float2 uv = seen.xy / max(seen.w, 0.001f) * float2(0.5f, -0.5f) + 0.5f;
         // Ripples bend the mirrored ray; the offset shrinks with distance on screen.
         uv += float2(wn.x, wn.z) * (1.6f / (dist + 9.0f));
         // Ripples smear a reflection downwards, and more the flatter the water is seen.
@@ -1740,6 +1890,7 @@ float4 PSMain(VSOut i) : SV_TARGET
 // with only what shows on them.
 float4 PSGrass(VSOut i) : SV_TARGET
 {
+    gPixelAngle = PIXEL_ANGLE / max(gCarCount.y, 0.01f);
     float3 sunDir = SunDirection();
     float3 toCam = gCameraPos - i.wpos;
     float dist = length(toCam);
@@ -1753,10 +1904,13 @@ float4 PSGrass(VSOut i) : SV_TARGET
     if (gCascadeSplitsNdc.w > 0.5f) return float4(shadow.xxx * 0.8f + 0.1f, 1.0f);
 
     float t = i.albedo.z;
-    float3 albedo = BladeColour(LawnColour(i.wpos, dist * PIXEL_ANGLE * 3.0f), i.albedo.rgb);
-    float ao = (0.62f + 0.38f * t) * min(1.0f, lerp(1.0f, ScreenOcclusion(i.pos.xy, dist), 0.9f));
+    float3 albedo = BladeColour(LawnColour(i.wpos, dist * gPixelAngle * 3.0f), i.albedo.rgb);
+    float ao = (0.62f + 0.38f * t) * min(1.0f, lerp(1.0f, ScreenOcclusion(i.wpos), 0.9f));
     // Skylight, ground bounce and what passes through the blade.
-    float3 c = albedo * (AmbientLight(N, sunDir) + GroundBounce(i.wpos, N)) * (ao * 1.35f);
+    float4 probes = ProbeLight(i.wpos, float3(0.0f, 1.0f, 0.0f));
+    float3 sky = AmbientLight(N, sunDir);
+    probes.rgb = lerp(dot(probes.rgb, float3(0.3f, 0.6f, 0.1f)) * float3(1.07f, 1.0f, 0.90f), probes.rgb, 0.35f);
+    float3 c = albedo * lerp(sky + GroundBounce(i.wpos, N), max(probes.rgb * 1.3f, sky * 0.30f), probes.a) * (ao * 1.35f);
 
     float ndl = saturate(dot(N, L));
     float back = saturate(-dot(V, L) * 0.5f + 0.5f);
@@ -1775,12 +1929,14 @@ float4 PSGrass(VSOut i) : SV_TARGET
 // The mirrored view: same materials, one shadow tap, nothing below the water plane.
 float4 PSReflect(VSOut i) : SV_TARGET
 {
+    gPixelAngle = PIXEL_ANGLE / max(gCarCount.y, 0.01f);
     clip(i.wpos.y - gKey.w - 0.005f);
     float3 N = normalize(i.nrm);
     int id = (int)(i.albedo.a + 0.5f);
     if (id >= M_TEXTURED) id -= M_TEXTURED;
     float3 sunDir = SunDirection();
     float shadow = 1.0f;
+    gShadowPixel = i.pos.xy;
     if ((i.flags & 1u) != 0u && id != M_SKY) shadow = ShadowCoarse(i.wpos + N * 0.12f);
     float3 c = ShadeSurface(id, i.wpos, N, i.albedo.rgb, i.rm.x, gCameraPos, sunDir, shadow, float3(0.0f, 0.0f, 0.0f), 0.0f, float3(1.0f, 1.0f, 1.0f));
     return float4(c, 1.0f);
@@ -1831,20 +1987,25 @@ CardLit PSCardMain(CardOut i)
 {
     CardLit o;
     // Cut out exactly as in the prepass, so only the leaf in front is shaded.
-    float3 texel = CardCut(i.card.xy, i.pos.xy, i.keep, i.wpos, i.card.w, i.card.z).rgb;
+    float3 texel = CardCut(i.card.xy, i.pos.xy, i.keep, i.wpos, i.card.w, i.card.z, i.rm.y).rgb;
     bool wood = i.card.z <= 0.0f;
     float3 color = CardColor(texel, i.card.z, i.card.w, i.albedo.rgb);
     float3 N = CardNormal(i.nrm, i.wpos);
+    float3 bit = LeafCell(i.card.xy, i.rm.y, i.card.z);
+    // Every leaf is turned its own way, so some flash in the sun and others go dark.
+    color *= lerp(1.0f, 0.35f + 1.5f * bit.y * bit.y + 0.4f * bit.y, bit.z);
+    N = normalize(N + (float3(bit.x, bit.y, frac(bit.x * 7.3f + bit.y * 3.1f)) - 0.5f) * (1.3f * bit.z));
     if (wood) color = LimbSurface(i.card.xy, i.wpos, N);
     float3 sunDir = SunDirection();
     float shadow = 1.0f;
     gThinSurface = wood ? 0.0f : 1.0f;
+    gShadowPixel = i.pos.xy;
     if ((i.flags & 1u) != 0u) shadow = ShadowVisibility(i.wpos, N, KeyDir(sunDir));
     shadow = lerp(shadow, 1.0f, 0.7f * LampsOn(sunDir));
     o.moved = CardMoved(i.wpos, i.wprev);
     o.color = float4(shadow.xxx * 0.8f + 0.1f, 1.0f);
     if (gCascadeSplitsNdc.w > 0.5f) return o;
-    gPixelOcclusion = ScreenOcclusion(i.pos.xy, length(gCameraPos - i.wpos));
+    gPixelOcclusion = ScreenOcclusion(i.wpos);
     float3 c = ShadeSurface(wood ? M_LIMB : M_CARD, i.wpos, N, color, wood ? 0.92f : i.rm.x, gCameraPos, sunDir, shadow, float3(0.0f, 0.0f, 0.0f), 0.0f,
                             float3(1.0f, 1.0f, 1.0f));
     // Seen from underneath, thin leaves glow with the light coming through them.
@@ -1857,7 +2018,7 @@ CardLit PSCardMain(CardOut i)
 float4 PSCardReflect(CardOut i) : SV_TARGET
 {
     clip(i.wpos.y - gKey.w - 0.005f);
-    float4 texel = CardCut(i.card.xy, i.pos.xy, i.keep, i.wpos, 1.0f, i.card.z);
+    float4 texel = CardCut(i.card.xy, i.pos.xy, i.keep, i.wpos, 1.0f, i.card.z, i.rm.y);
     bool wood = i.card.z <= 0.0f;
     float3 color = CardColor(texel.rgb, i.card.z, i.card.w, i.albedo.rgb);
     float3 N = CardNormal(i.nrm, i.wpos);

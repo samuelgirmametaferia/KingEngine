@@ -115,7 +115,10 @@ Mat4x4 Camera::ProjectionMatrix() const
         mPerspective.nearZ,
         mPerspective.farZ
     );
-    return dx::StoreMat4x4(proj);
+    Mat4x4 out = dx::StoreMat4x4(proj);
+    out.m[8] += mPerspective.shiftX;
+    out.m[9] += mPerspective.shiftY;
+    return out;
 }
 
 Mat4x4 Camera::ViewProjectionMatrix() const

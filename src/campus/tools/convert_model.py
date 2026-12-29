@@ -93,11 +93,22 @@ def weld(pos, nrm, tris, cell):
     return p[used], q[used], t.reshape(-1, 3)
 
 
+def packed(values):
+    """One column after another as steps from the value before, low bytes first and then
+    high bytes: the same size, but it compresses to about half."""
+    v = np.asarray(values)
+    v = v.reshape(len(v), -1).T
+    step = np.diff(v.astype(np.int64), axis=1, prepend=0).ravel()
+    if v.dtype.itemsize == 1:
+        return (step & 255).astype("u1").tobytes()
+    return (step & 255).astype("u1").tobytes() + (step >> 8 & 255).astype("u1").tobytes()
+
+
 def write(path, levels):
     """levels: lists of parts (slot, colour, positions, normals, triangles), and for leaf
     cards a sixth entry: texture u and v, light and hue of each vertex, all 0 to 1."""
     with open(path, "wb") as f:
-        f.write(b"KMD1" + struct.pack("<I", len(levels)))
+        f.write(b"KMD2" + struct.pack("<I", len(levels)))
         chunks = [max(1, -(-len(part[4]) // 20000)) for part in levels[0]]  # 16 bit indices
         for parts in levels:
             split = []
@@ -111,11 +122,12 @@ def write(path, levels):
                 lo, hi = pos.min(0), pos.max(0)
                 size = np.maximum(hi - lo, 1e-5)
                 f.write(struct.pack("<I3f2I6f", slot, *colour, len(pos), tris.size, *lo, *size))
-                f.write(np.round((pos - lo) / size * 65535).astype("<u2").tobytes())
-                f.write(np.clip(np.round(nrm * 127), -127, 127).astype("i1").tobytes())
+                # Steps of a few millimetres, so that the file compresses well.
+                f.write(packed((np.round((pos - lo) / size * 8191) * 8).astype("<u2")))
+                f.write(packed(np.clip(np.round(nrm * 127), -127, 127).astype("i1")))
                 for values in extra:
-                    f.write(np.round(np.clip(values, 0, 1) * 65535).astype("<u2").tobytes())
-                f.write(tris.astype("<u2").tobytes())
+                    f.write(packed((np.round(np.clip(values, 0, 1) * 4095) * 16).astype("<u2")))
+                f.write(packed(tris.astype("<u2").ravel()))
 
 
 def bench(models, out):

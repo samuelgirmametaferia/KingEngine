@@ -1,5 +1,7 @@
 #include "render_system_d3d11.h"
 
+#include "../mesh_lod.h"
+
 #include "shadows.h"
 #include "shader_program_d3d11.h"
 #include "texture_manager_d3d11.h"
@@ -17,6 +19,7 @@
 #include <cstdlib>
 #include <vector>
 #include <algorithm>
+#include <map>
 #include <unordered_map>
 
 namespace
@@ -807,6 +810,10 @@ void RenderSystemD3D11::Shutdown()
         mGpuPerf.Shutdown();
 
     ReleaseDeferredContexts();
+    DropMerged();
+    if (mMergedPlace)
+        mMergedPlace->Release();
+    mMergedPlace = nullptr;
 
     IUnknown* tmp = nullptr;
 
@@ -999,46 +1006,130 @@ bool RenderSystemD3D11::OnDeviceReset(RenderDeviceD3D11& device)
     return Initialize(device, mShaderPath);
 }
 
-void RenderSystemD3D11::BuildSnapshot(Scene& scene, std::vector<SnapshotItem>& outItems)
+static bool SameMaterial(const king::PbrMaterial& a, const king::PbrMaterial& b)
 {
-    outItems.clear();
-    outItems.reserve(scene.reg.renderers.Entities().size());
+    return std::memcmp(&a.albedo, &b.albedo, sizeof(a.albedo)) == 0 && a.roughness == b.roughness && a.metallic == b.metallic &&
+           a.emissive.x == b.emissive.x && a.emissive.y == b.emissive.y && a.emissive.z == b.emissive.z && a.blendMode == b.blendMode &&
+           a.shadingModel == b.shadingModel && a.shader == b.shader && a.textures.albedo == b.textures.albedo &&
+           a.textures.normal == b.textures.normal && a.textures.metallicRoughness == b.textures.metallicRoughness &&
+           a.textures.emissive == b.textures.emissive && a.scalars == b.scalars;
+}
 
+// The list lives from frame to frame. Most objects stand still, so only the ones that
+// moved or changed have their matrices worked out again. Objects without a mesh keep
+// their place in the list with a null mesh.
+void RenderSystemD3D11::BuildSnapshot(Scene& scene, std::vector<SnapshotItem>& items, bool batchByTexture)
+{
     constexpr uint32_t kInstFlag_ReceivesShadows = 1u << 0;
     constexpr uint32_t kInstFlag_CastsShadows = 1u << 1;
 
-    for (auto e : scene.reg.renderers.Entities())
+    const auto& entities = scene.reg.renderers.Entities();
+    items.resize(entities.size());
+    bool replaced = false; // another scene, or objects taken away
+
+    for (size_t i = 0; i < entities.size(); ++i)
     {
-        auto* r = scene.reg.renderers.TryGet(e);
-        auto* t = scene.reg.transforms.TryGet(e);
-        if (!r || !t)
-            continue;
+        const auto e = entities[i];
+        SnapshotItem& it = items[i];
+        if (it.entity != e)
+        {
+            replaced = replaced || it.entity != kInvalidEntity;
+            it = SnapshotItem{};
+            it.entity = e;
+        }
+        it.moved = false;
 
-        auto* m = scene.reg.meshes.TryGet(r->mesh);
+        MeshRenderer* r = scene.reg.renderers.TryGet(e);
+        const Transform* t = scene.reg.transforms.TryGet(e);
+        Mesh* m = r && t ? scene.reg.meshes.TryGet(r->mesh) : nullptr;
+        auto leaveMerged = [&]()
+        {
+            if (it.merged < 0)
+                return;
+            mMerged[(size_t)it.merged].stale = true;
+            it.merged = -1;
+            it.changes = true;
+        };
         if (!m)
+        {
+            leaveMerged();
+            it.mesh = nullptr;
+            it.radius = 0.0f;
             continue;
+        }
 
-        SnapshotItem it{};
-        it.mesh = m;
-        it.transform = *t;
-        it.albedo = r->material.albedo;
-        it.roughness = r->material.roughness;
-        it.metallic = r->material.metallic;
-        it.material = r->material;
-        it.lightMask = r->lightMask;
-        it.flags = 0;
-        if (r->receivesShadows)
-            it.flags |= kInstFlag_ReceivesShadows;
+        uint32_t flags = r->receivesShadows ? kInstFlag_ReceivesShadows : 0u;
         // Transparency policy: by default, transparent objects don't cast shadows
         // (avoids incorrect shadowing without a dedicated masked shadow pass).
-        const bool isTransparent = (r->material.blendMode == king::MaterialBlendMode::AlphaBlend);
-        if (r->castsShadows && !isTransparent)
-            it.flags |= kInstFlag_CastsShadows;
-        it.boundsCenter = m->boundsCenter;
-        it.boundsRadius = m->boundsRadius;
-        it.entity = e;
-        outItems.push_back(it);
+        if (r->castsShadows && r->material.blendMode != king::MaterialBlendMode::AlphaBlend)
+            flags |= kInstFlag_CastsShadows;
+
+        const bool fresh = it.version == 0;
+        const bool placed = fresh || std::memcmp(&it.transform, t, sizeof(Transform)) != 0;
+        const bool shaped = fresh || it.mesh != m || it.boundsRadius != m->boundsRadius ||
+                            std::memcmp(&it.boundsCenter, &m->boundsCenter, sizeof(Float3)) != 0;
+        const bool painted = !it.material || !SameMaterial(*it.material, r->material);
+        if (!placed && !shaped && !painted && it.flags == flags && it.lightMask == r->lightMask)
+            continue;
+
+        leaveMerged();
+        it.changes = it.changes || r->changes;
+        it.version = ++mItemVersion;
+        it.mesh = m;
+        it.flags = it.inst.flags = flags;
+        it.lightMask = it.inst.lightMask = r->lightMask;
+        if (placed)
+        {
+            it.moved = !fresh;
+            it.before = it.transform;
+            it.transform = *t;
+            it.inst.world = TransformToWorld(*t);
+            it.inst.normal = WorldToNormalMatrix(it.inst.world);
+        }
+        if (placed || shaped)
+        {
+            it.boundsCenter = m->boundsCenter;
+            it.boundsRadius = m->boundsRadius;
+            // Rotation and scale move an off-centre bounds centre.
+            it.center = TransformPoint(it.inst.world, m->boundsCenter);
+            it.radius = m->boundsRadius * std::max({ std::fabs(t->scale.x), std::fabs(t->scale.y), std::fabs(t->scale.z) });
+        }
+        if (painted)
+        {
+            const king::PbrMaterial& material = r->material;
+            std::unique_ptr<PbrMaterial>& kept = mMaterials[MakeMaterialKeyHash(material)];
+            if (!kept)
+                kept = std::make_unique<PbrMaterial>(material);
+            it.material = kept.get();
+            // The cinematic surface shader takes everything but the texture per instance.
+            it.materialKey = batchByTexture ? HashString(1469598103934665603ull, material.textures.albedo) : MakeMaterialKeyHash(material);
+            it.albedo = material.albedo;
+            it.roughness = material.roughness;
+            it.metallic = material.metallic;
+            it.inst.albedo[0] = material.albedo.x;
+            it.inst.albedo[1] = material.albedo.y;
+            it.inst.albedo[2] = material.albedo.z;
+            it.inst.albedo[3] = material.albedo.w;
+            it.inst.roughnessMetallic[0] = material.roughness;
+            it.inst.roughnessMetallic[1] = material.metallic;
+        }
     }
+    if (replaced)
+        DropMerged();
+}
+
+void RenderSystemD3D11::DropMerged()
+{
+    for (MergedMesh& m : mMerged)
+        m.Release();
+    mMerged.clear();
+    for (auto& [mesh, levels] : mLevels)
+        if (levels.ib)
+            levels.ib->Release();
+    mLevels.clear();
+    for (SnapshotItem& item : mSnapshotScratch)
+        item.merged = -1;
+    mStillFrames = 0;
 }
 
 void RenderSystemD3D11::EnqueueBuild(std::vector<SnapshotItem>& items, const Frustum& frustum)
@@ -1067,116 +1158,300 @@ bool RenderSystemD3D11::ConsumeReadyFrame(PreparedFrame& outFrame)
     return true;
 }
 
-void RenderSystemD3D11::BuildPreparedFrame(const std::vector<SnapshotItem>& items, const Frustum& frustum, PreparedFrame& outFrame)
+void RenderSystemD3D11::MergedMesh::Release()
+{
+    for (ID3D11Buffer** b : { &vb, &surface, &ib })
+        if (*b)
+        {
+            (*b)->Release();
+            *b = nullptr;
+        }
+    parts.clear();
+}
+
+// Distance from a point to a box, zero inside it.
+static float Away(const AABB& box, const Float3& p)
+{
+    const float dx = std::max({ box.min.x - p.x, p.x - box.max.x, 0.0f });
+    const float dy = std::max({ box.min.y - p.y, p.y - box.max.y, 0.0f });
+    const float dz = std::max({ box.min.z - p.z, p.z - box.max.z, 0.0f });
+    return std::sqrt(dx * dx + dy * dy + dz * dz);
+}
+
+void RenderSystemD3D11::RebuildMerged(ID3D11Device* device, MergedMesh& m)
+{
+    m.Release();
+    m.stale = false;
+    m.version = ++mItemVersion;
+    m.ids = 0;
+    const uint32_t self = (uint32_t)(&m - mMerged.data());
+    m.items.erase(std::remove_if(m.items.begin(), m.items.end(),
+                                 [&](uint32_t i) { return i >= mSnapshotScratch.size() || mSnapshotScratch[i].merged != (int32_t)self; }),
+                  m.items.end());
+
+    struct Surface
+    {
+        float albedo[4], roughnessMetallic[2];
+        uint32_t lightMask, flags;
+    };
+    static_assert(sizeof(Surface) == sizeof(InstanceData) - offsetof(InstanceData, albedo));
+    std::vector<VertexPN> vertices;
+    std::vector<Surface> surfaces;
+    std::vector<uint32_t> indices, part;
+    for (uint32_t i : m.items)
+    {
+        const SnapshotItem& s = mSnapshotScratch[i];
+        Surface surface;
+        std::memcpy(&surface, s.inst.albedo, sizeof(surface));
+        m.ids |= 1u << ((uint32_t)(s.albedo.w + 0.5f) % 32u);
+        // Vertices of different surfaces must never be drawn as one another.
+        const uint32_t look = (uint32_t)(MakeMaterialKeyHash(*s.material) >> 7);
+        const uint32_t first = (uint32_t)vertices.size();
+        const float* w = s.inst.world.m;
+        const float* n = s.inst.normal.m;
+        for (const VertexPN& v : s.mesh->vertices)
+        {
+            VertexPN o = v;
+            o.x = v.x * w[0] + v.y * w[4] + v.z * w[8] + w[12];
+            o.y = v.x * w[1] + v.y * w[5] + v.z * w[9] + w[13];
+            o.z = v.x * w[2] + v.y * w[6] + v.z * w[10] + w[14];
+            o.nx = v.nx * n[0] + v.ny * n[4] + v.nz * n[8];
+            o.ny = v.nx * n[1] + v.ny * n[5] + v.nz * n[9];
+            o.nz = v.nx * n[2] + v.ny * n[6] + v.nz * n[10];
+            vertices.push_back(o);
+            surfaces.push_back(surface);
+            part.push_back(look);
+        }
+        for (uint16_t index : s.mesh->indices)
+            indices.push_back(first + index);
+    }
+    if (indices.empty())
+        return;
+
+    // Sort the triangles into areas, so that far ones can be drawn coarser than near ones.
+    // Areas grow with the distance from the middle of the scene, where the viewer is.
+    // The larger ones line up with the edge of the smaller, so none reaches back inside.
+    const auto areaOf = [](float x, float z)
+    {
+        const float from = std::max(std::fabs(x), std::fabs(z));
+        const float size = from < 160.0f ? 40.0f : from < 640.0f ? 160.0f : 640.0f;
+        return std::pair<int, int>((int)std::floor(x / size) + (int)size * 1000, (int)std::floor(z / size));
+    };
+    std::map<std::pair<int, int>, std::vector<uint32_t>> areas;
+    for (size_t t = 0; t + 2 < indices.size(); t += 3)
+    {
+        const VertexPN &a = vertices[indices[t]], &b = vertices[indices[t + 1]], &c = vertices[indices[t + 2]];
+        std::vector<uint32_t>& area = areas[areaOf((a.x + b.x + c.x) / 3.0f, (a.z + b.z + c.z) / 3.0f)];
+        area.insert(area.end(), { indices[t], indices[t + 1], indices[t + 2] });
+    }
+    std::vector<uint32_t> all;
+    for (const auto& [where, own] : areas)
+    {
+        MergedMesh::Part area;
+        area.box = { { 1e9f, 1e9f, 1e9f }, { -1e9f, -1e9f, -1e9f } };
+        for (uint32_t i : own)
+        {
+            const VertexPN& v = vertices[i];
+            area.box.min = { std::min(area.box.min.x, v.x), std::min(area.box.min.y, v.y), std::min(area.box.min.z, v.z) };
+            area.box.max = { std::max(area.box.max.x, v.x), std::max(area.box.max.y, v.y), std::max(area.box.max.z, v.z) };
+        }
+        area.levels.push_back({ (uint32_t)all.size(), (uint32_t)own.size(), 0.0f });
+        all.insert(all.end(), own.begin(), own.end());
+        for (const king::render::MeshLevel& level : king::render::BuildLevels(vertices, own, part))
+        {
+            area.levels.push_back({ (uint32_t)all.size(), (uint32_t)level.indices.size(), level.cell });
+            all.insert(all.end(), level.indices.begin(), level.indices.end());
+        }
+        m.parts.push_back(std::move(area));
+    }
+
+    auto create = [&](const void* data, size_t size, UINT bind)
+    {
+        D3D11_BUFFER_DESC bd{};
+        bd.Usage = D3D11_USAGE_IMMUTABLE;
+        bd.ByteWidth = (UINT)size;
+        bd.BindFlags = bind;
+        D3D11_SUBRESOURCE_DATA init{};
+        init.pSysMem = data;
+        ID3D11Buffer* buffer = nullptr;
+        (void)device->CreateBuffer(&bd, &init, &buffer);
+        return buffer;
+    };
+    m.vb = create(vertices.data(), vertices.size() * sizeof(VertexPN), D3D11_BIND_VERTEX_BUFFER);
+    m.surface = create(surfaces.data(), surfaces.size() * sizeof(Surface), D3D11_BIND_VERTEX_BUFFER);
+    m.ib = create(all.data(), all.size() * sizeof(uint32_t), D3D11_BIND_INDEX_BUFFER);
+    if (!m.vb || !m.surface || !m.ib)
+        m.parts.clear();
+}
+
+// Runs once the scene has settled, then only keeps the merged meshes up to date.
+void RenderSystemD3D11::MergeStill(ID3D11Device* device, uint32_t separateIds, uint32_t mirrorSkipIds)
+{
+    constexpr uint32_t kSettle = 4;      // frames
+    constexpr uint32_t kFewUses = 6;     // meshes used more often are better instanced
+    if (mStillFrames < kSettle && ++mStillFrames == kSettle)
+    {
+        if (!mMergedPlace)
+        {
+            InstanceData place{};
+            place.world = Mat4x4{};
+            place.normal = Mat4x4{};
+            D3D11_BUFFER_DESC bd{};
+            bd.Usage = D3D11_USAGE_IMMUTABLE;
+            bd.ByteWidth = sizeof(place);
+            bd.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+            D3D11_SUBRESOURCE_DATA init{};
+            init.pSysMem = &place;
+            (void)device->CreateBuffer(&bd, &init, &mMergedPlace);
+        }
+        std::unordered_map<const Mesh*, uint32_t> uses;
+        for (const SnapshotItem& s : mSnapshotScratch)
+            if (s.mesh)
+                ++uses[s.mesh];
+        std::unordered_map<uint64_t, int32_t> areas;
+        for (uint32_t i = 0; mMergedPlace && i < (uint32_t)mSnapshotScratch.size(); ++i)
+        {
+            SnapshotItem& s = mSnapshotScratch[i];
+            if (!s.mesh || s.changes || !s.mesh->card.empty() || s.mesh->indices.empty() || !s.material->textures.albedo.empty() ||
+                s.material->blendMode == king::MaterialBlendMode::AlphaBlend || uses[s.mesh] > kFewUses)
+                continue;
+            const uint32_t id = (uint32_t)(s.albedo.w + 0.5f) % 32u;
+            if (((separateIds >> id) & 1u) != 0)
+                continue;
+            const uint64_t key = (s.flags & 2u) | ((mirrorSkipIds >> id) & 1u);
+            const auto [area, added] = areas.try_emplace(key, (int32_t)mMerged.size());
+            if (added)
+            {
+                mMerged.emplace_back();
+                mMerged.back().castsShadows = (s.flags & 2u) != 0;
+            }
+            mMerged[(size_t)area->second].items.push_back(i);
+            s.merged = area->second;
+        }
+    }
+    for (MergedMesh& m : mMerged)
+        if (m.stale)
+            RebuildMerged(device, m);
+
+    // Coarser versions of what is drawn by instance, a few meshes a frame.
+    int budget = 24;
+    for (const SnapshotItem& s : mSnapshotScratch)
+    {
+        if (budget == 0 || mStillFrames < kSettle)
+            break;
+        if (!s.mesh || s.merged >= 0 || !s.mesh->card.empty() || s.mesh->indices.size() < 3 * 64)
+            continue;
+        const auto [entry, added] = mLevels.try_emplace(s.mesh);
+        if (!added)
+            continue;
+        --budget;
+        const std::vector<uint32_t> indices(s.mesh->indices.begin(), s.mesh->indices.end());
+        std::vector<uint32_t> all;
+        for (const king::render::MeshLevel& level : king::render::BuildLevels(s.mesh->vertices, indices, {}))
+        {
+            entry->second.levels.push_back({ (uint32_t)all.size(), (uint32_t)level.indices.size(), level.cell });
+            all.insert(all.end(), level.indices.begin(), level.indices.end());
+        }
+        if (all.empty())
+            continue;
+        D3D11_BUFFER_DESC bd{};
+        bd.Usage = D3D11_USAGE_IMMUTABLE;
+        bd.ByteWidth = (UINT)(all.size() * sizeof(uint32_t));
+        bd.BindFlags = D3D11_BIND_INDEX_BUFFER;
+        D3D11_SUBRESOURCE_DATA init{};
+        init.pSysMem = all.data();
+        if (FAILED(device->CreateBuffer(&bd, &init, &entry->second.ib)))
+            entry->second.levels.clear();
+    }
+}
+
+int RenderSystemD3D11::LevelOf(const SnapshotItem& s, const Detail& detail)
+{
+    if (detail.pixel <= 0.0f || s.radius <= 0.0f)
+        return -1;
+    const auto found = detail.levels->find(s.mesh);
+    if (found == detail.levels->end() || found->second.levels.empty())
+        return -1;
+    const float dx = s.center.x - detail.eye.x, dy = s.center.y - detail.eye.y, dz = s.center.z - detail.eye.z;
+    const float away = std::sqrt(dx * dx + dy * dy + dz * dz) - s.radius;
+    return away > 0.0f ? PickLevel(found->second.levels, away * detail.pixel * s.boundsRadius / s.radius) : -1;
+}
+
+// Culls by bounding sphere and groups what is left by mesh and material. Objects whose
+// surface number (albedo.w) is set in skipIds are left out.
+void RenderSystemD3D11::BuildPreparedFrame(const std::vector<SnapshotItem>& items, const Frustum& frustum, PreparedFrame& outFrame, uint32_t skipIds, const Detail& detail)
 {
     outFrame.instances.clear();
     outFrame.batches.clear();
     outFrame.materials.clear();
     outFrame.materialKeys.clear();
 
-    struct Item
+    struct Visible
     {
-        Mesh* mesh = nullptr;
-        InstanceData inst{};
-        uint32_t materialIndex = 0;
+        const Mesh* mesh;
+        int level;
+        uint32_t material;
+        uint32_t item;
+        float away; // squared distance from the eye
     };
-
-    thread_local std::vector<Item> visible;
+    thread_local std::vector<Visible> visible;
     visible.clear();
-    visible.reserve(items.size());
+    thread_local std::unordered_map<uint64_t, uint32_t> materialIndex;
+    materialIndex.clear();
 
-    thread_local std::unordered_map<uint64_t, uint32_t> materialKeyToIndex;
-    materialKeyToIndex.clear();
-    materialKeyToIndex.reserve(items.size());
-
-    for (const SnapshotItem& s : items)
+    uint64_t lastKey = 0;
+    uint32_t lastIndex = ~0u;
+    for (uint32_t i = 0; i < (uint32_t)items.size(); ++i)
     {
-        if (!s.mesh)
+        const SnapshotItem& s = items[i];
+        if (!s.mesh || s.merged >= 0 || (skipIds != 0 && ((skipIds >> ((uint32_t)(s.albedo.w + 0.5f) % 32u)) & 1u) != 0u))
             continue;
-
-        // Frustum culling (sphere)
-        Sphere sp{};
-        // Rotation and scale move an off-centre bounds centre.
-        sp.center = TransformPoint(TransformToWorld(s.transform), s.boundsCenter);
-        const float sx = s.transform.scale.x;
-        const float sy = s.transform.scale.y;
-        const float sz = s.transform.scale.z;
-        const float maxScale = (sx > sy) ? ((sx > sz) ? sx : sz) : ((sy > sz) ? sy : sz);
-        sp.radius = s.boundsRadius * maxScale;
-        if (!frustum.Intersects(sp))
+        if (!frustum.Intersects(Sphere{ s.center, s.radius }))
             continue;
-
-        Item it{};
-        it.mesh = s.mesh;
+        if (lastIndex == ~0u || s.materialKey != lastKey)
         {
-            const uint64_t k = MakeMaterialKeyHash(s.material);
-            auto mk = materialKeyToIndex.find(k);
-            if (mk == materialKeyToIndex.end())
+            const auto [found, added] = materialIndex.try_emplace(s.materialKey, (uint32_t)outFrame.materials.size());
+            if (added)
             {
-                const uint32_t newIndex = (uint32_t)outFrame.materials.size();
-                outFrame.materials.push_back(s.material);
-                outFrame.materialKeys.push_back(k);
-                materialKeyToIndex.emplace(k, newIndex);
-                it.materialIndex = newIndex;
+                outFrame.materials.push_back(*s.material);
+                outFrame.materialKeys.push_back(s.materialKey);
             }
-            else
-            {
-                it.materialIndex = mk->second;
-            }
+            lastKey = s.materialKey;
+            lastIndex = found->second;
         }
-        it.inst.world = TransformToWorld(s.transform);
-        it.inst.normal = WorldToNormalMatrix(it.inst.world);
-        it.inst.albedo[0] = s.albedo.x;
-        it.inst.albedo[1] = s.albedo.y;
-        it.inst.albedo[2] = s.albedo.z;
-        it.inst.albedo[3] = s.albedo.w;
-        it.inst.roughnessMetallic[0] = s.roughness;
-        it.inst.roughnessMetallic[1] = s.metallic;
-        it.inst.lightMask = s.lightMask;
-        it.inst.flags = s.flags;
-        visible.push_back(it);
+        const int level = LevelOf(s, detail);
+        const float ex = s.center.x - detail.eye.x, ey = s.center.y - detail.eye.y, ez = s.center.z - detail.eye.z;
+        visible.push_back({ s.mesh, level, lastIndex, i, ex * ex + ey * ey + ez * ez });
     }
 
-    if (visible.empty())
-        return;
-
-    // Batch/sort by pipeline-ish state (right now: mesh binds).
-    std::sort(visible.begin(), visible.end(), [](const Item& a, const Item& b)
+    std::sort(visible.begin(), visible.end(), [](const Visible& a, const Visible& b)
     {
-        if ((uintptr_t)a.mesh != (uintptr_t)b.mesh)
+        if (a.mesh != b.mesh)
             return (uintptr_t)a.mesh < (uintptr_t)b.mesh;
-        return a.materialIndex < b.materialIndex;
+        if (a.level != b.level)
+            return a.level < b.level;
+        return a.material != b.material ? a.material < b.material : a.away != b.away ? a.away < b.away : a.item < b.item;
     });
 
     outFrame.instances.reserve(visible.size());
-    outFrame.batches.reserve(64);
-
-    Mesh* currentMesh = nullptr;
-    uint32_t currentMat = 0;
-    Batch currentBatch{};
-
-    for (const Item& v : visible)
+    for (const Visible& v : visible)
     {
-        if (v.mesh != currentMesh || v.materialIndex != currentMat)
+        const SnapshotItem& s = items[v.item];
+        if (outFrame.batches.empty() || outFrame.batches.back().mesh != s.mesh || outFrame.batches.back().level != v.level || outFrame.batches.back().materialIndex != v.material)
         {
-            if (currentBatch.mesh)
-                outFrame.batches.push_back(currentBatch);
-
-            currentMesh = v.mesh;
-            currentMat = v.materialIndex;
-            currentBatch = {};
-            currentBatch.mesh = v.mesh;
-            currentBatch.materialIndex = v.materialIndex;
-            currentBatch.startInstance = (uint32_t)outFrame.instances.size();
-            currentBatch.instanceCount = 0;
+            Batch batch{};
+            batch.mesh = s.mesh;
+            batch.level = v.level;
+            batch.materialIndex = v.material;
+            batch.startInstance = (uint32_t)outFrame.instances.size();
+            batch.away = v.away;
+            outFrame.batches.push_back(batch);
         }
-
-        outFrame.instances.push_back(v.inst);
-        currentBatch.instanceCount++;
+        outFrame.instances.push_back(s.inst);
+        outFrame.batches.back().instanceCount++;
     }
-
-    if (currentBatch.mesh)
-        outFrame.batches.push_back(currentBatch);
+    // Near things first, so what they hide is never shaded.
+    std::stable_sort(outFrame.batches.begin(), outFrame.batches.end(), [](const Batch& a, const Batch& b) { return a.away < b.away; });
 }
 
 void RenderSystemD3D11::UpdateCameraCB(ID3D11DeviceContext* ctx, const Mat4x4& viewProj, const Float3& cameraPos, float exposure, float aoStrength)
@@ -1748,13 +2023,22 @@ void RenderSystemD3D11::RenderGeometryPass(
     }
 
     // Build/consume prepared frame(s)
-    PreparedFrame frame;
-    BuildSnapshot(scene, mSnapshotScratch);
+    PreparedFrame& frame = mFrameScratch;
+    BuildSnapshot(scene, mSnapshotScratch, settings.cinematic != nullptr);
+    if (settings.cinematic)
+        MergeStill(device.Device(), settings.cinematic->separateIds, settings.cinematic->mirrorSkipIds);
 
     // The cinematic path culls on this thread: it also needs the list for the mirror,
     // and recorded frames must not depend on worker timing.
+    // Vertices closer together than a pixel are drawn as one. The projection scales a
+    // metre at a metre's distance by proj[5] half screens.
+    Detail detail;
+    detail.levels = &mLevels;
+    detail.eye = cameraPos;
+    if (settings.cinematic)
+        detail.pixel = 2.0f / std::max(proj.m[5] * device.Viewport().Height, 1.0f);
     if (settings.cinematic || !ConsumeReadyFrame(frame))
-        BuildPreparedFrame(mSnapshotScratch, frustum, frame);
+        BuildPreparedFrame(mSnapshotScratch, frustum, frame, 0u, detail);
 
     if (frame.instances.empty() || frame.batches.empty())
     {
@@ -1963,20 +2247,10 @@ void RenderSystemD3D11::RenderGeometryPass(
         const XMMATRIX VP = dx::LoadMat4x4(viewProj);
         auto estimateScreenRadiusPx = [&](const SnapshotItem& s) -> float
         {
-            if (s.boundsRadius <= 0.0f)
-                return 0.0f;
-
-            // Approximate world-space radius using max scale axis.
-            const float sx = std::fabs(s.transform.scale.x);
-            const float sy = std::fabs(s.transform.scale.y);
-            const float sz = std::fabs(s.transform.scale.z);
-            const float scaleMax = std::max(sx, std::max(sy, sz));
-            const float rWorld = s.boundsRadius * scaleMax;
+            const float rWorld = s.radius;
             if (rWorld <= 1e-5f)
                 return 0.0f;
-
-            const Mat4x4 Wm = TransformToWorld(s.transform);
-            const Float3 cws = TransformPoint(Wm, s.boundsCenter);
+            const Float3 cws = s.center;
 
             const XMVECTOR c0 = XMVectorSet(cws.x, cws.y, cws.z, 1.0f);
             const XMVECTOR c1x = XMVectorSet(cws.x + rWorld, cws.y, cws.z, 1.0f);
@@ -2013,14 +2287,11 @@ void RenderSystemD3D11::RenderGeometryPass(
 
         // Casters are tested against the light's volume and nothing else: what the
         // camera can see has no say in what may throw a shadow into view.
-        auto intersectsCascade = [&](const SnapshotItem& s, const Mat4x4& cascadeVP) -> bool
+        auto intersectsCascade = [&](const Float3& c, float radius, const Mat4x4& cascadeVP) -> bool
         {
-            const float scaleMax = std::max(std::fabs(s.transform.scale.x), std::max(std::fabs(s.transform.scale.y), std::fabs(s.transform.scale.z)));
-            const float radius = s.boundsRadius * scaleMax;
             if (radius <= 1e-5f)
                 return false;
 
-            const Float3 c = TransformPoint(TransformToWorld(s.transform), s.boundsCenter);
             const float* m = cascadeVP.m;
             // The cascades are orthographic: clip space is an affine image of the world.
             for (int axis = 0; axis < 3; ++axis)
@@ -2034,33 +2305,77 @@ void RenderSystemD3D11::RenderGeometryPass(
         };
 
         const uint32_t cascades = std::min(lightCB.cascadeCount, (uint32_t)ShadowsD3D11::kMaxCascades);
+
+        // Most of the scene stands still, so a map drawn from the same matrix and the
+        // same casters is still right. When only something moving has changed, the
+        // wider cascades catch up every fourth or eighth frame, where it cannot be seen.
+        // This is settled first: a map that is kept needs no caster list.
+        auto mix = [](uint64_t h, const void* data, size_t size)
+        {
+            const unsigned char* b = static_cast<const unsigned char*>(data);
+            for (size_t i = 0; i + 4 <= size; i += 4)
+            {
+                uint32_t word;
+                std::memcpy(&word, b + i, 4);
+                h = (h ^ word) * 1099511628211ull;
+            }
+            return h;
+        };
+        uint32_t keep = 0;
+        uint64_t shadowView[ShadowsD3D11::kMaxCascades] = {};
+        float smallest[ShadowsD3D11::kMaxCascades] = {}; // casters under a texel and a half cannot be seen in the map
+        ++mShadowFrame;
         for (uint32_t c = 0; c < cascades; ++c)
         {
             mShadowCasterPtrs[c].clear();
-            mShadowCasterPtrs[c].reserve(mSnapshotScratch.size() / 2);
             mShadowDrawBatchesPerCascade[c].clear();
+            if (!settings.cinematic)
+                continue;
+            smallest[c] = mShadows->CascadeInfo()[c] * 1.5f;
+            ID3D11ShaderResourceView* map = mShadows->ShadowSRV();
+            shadowView[c] = mix(mix(14695981039346656037ull, &cascadeViewProj[c], sizeof(Mat4x4)), &map, sizeof(map));
+            shadowView[c] = mix(shadowView[c], &settings.shadowMapSize, sizeof(settings.shadowMapSize));
+            if (shadowView[c] == mShadowDrawn[c].view && mShadowFrame % (c == 0 ? (settings.shadowMapSize <= 1024u ? 2u : 1u) : 2u << c) != 0)
+                keep |= 1u << c;
         }
         mShadowInstancesScratch.clear();
-        mShadowInstancesScratch.reserve(mSnapshotScratch.size());
+        const uint32_t open = ((1u << cascades) - 1u) & ~keep;
 
-        for (const auto& s : mSnapshotScratch)
-        {
-            if ((s.flags & kInstFlag_CastsShadows) == 0)
-                continue;
-
-            if (minCasterPx > 0.0f)
+        if (open != 0)
+            for (const auto& s : mSnapshotScratch)
             {
-                const float rpx = estimateScreenRadiusPx(s);
-                if (rpx < minCasterPx)
+                if (!s.mesh || s.merged >= 0 || (s.flags & kInstFlag_CastsShadows) == 0)
                     continue;
+                if (minCasterPx > 0.0f && estimateScreenRadiusPx(s) < minCasterPx)
+                    continue;
+                for (uint32_t c = 0; c < cascades; ++c)
+                    if ((open & (1u << c)) != 0 && s.radius >= smallest[c] && intersectsCascade(s.center, s.radius, cascadeViewProj[c]))
+                        mShadowCasterPtrs[c].push_back(&s);
             }
 
+        if (settings.cinematic)
             for (uint32_t c = 0; c < cascades; ++c)
             {
-                if (intersectsCascade(s, cascadeViewProj[c]))
-                    mShadowCasterPtrs[c].push_back(&s);
+                if ((keep & (1u << c)) != 0)
+                    continue;
+                ShadowDrawn now;
+                now.view = shadowView[c];
+                now.casters = 14695981039346656037ull;
+                for (const SnapshotItem* item : mShadowCasterPtrs[c])
+                    now.casters = (now.casters ^ item->version) * 1099511628211ull;
+                for (const MergedMesh& m : mMerged)
+                    if (m.castsShadows)
+                        now.casters = (now.casters ^ m.version) * 1099511628211ull;
+                // The nearest map follows the leaves as they move.
+                if (c == 0 && mCutout)
+                    now.casters = (now.casters ^ mCutout->WindStep()) * 1099511628211ull;
+                if (now.view == mShadowDrawn[c].view && now.casters == mShadowDrawn[c].casters)
+                {
+                    keep |= 1u << c;
+                    mShadowCasterPtrs[c].clear();
+                }
+                mShadowDrawn[c] = now;
             }
-        }
 
         for (uint32_t c = 0; c < cascades; ++c)
         {
@@ -2093,28 +2408,47 @@ void RenderSystemD3D11::RenderGeometryPass(
                     current.cardVb = sp->mesh->cardVb;
                     current.indexCount = (uint32_t)sp->mesh->indices.size();
                     current.vertexCount = (uint32_t)sp->mesh->vertices.size();
+                    if (const auto found = mLevels.find(sp->mesh); settings.cinematic && found != mLevels.end())
+                    {
+                        // Coarse enough for the texels of this map.
+                        const float scale = sp->boundsRadius > 0.0f ? sp->radius / sp->boundsRadius : 1.0f;
+                        const int level = PickLevel(found->second.levels, mShadows->CascadeInfo()[c] * 0.8f / std::max(scale, 0.01f));
+                        if (level >= 0)
+                        {
+                            current.wideIb = found->second.ib;
+                            current.firstIndex = found->second.levels[(size_t)level].first;
+                            current.indexCount = found->second.levels[(size_t)level].count;
+                        }
+                    }
                     current.startInstance = (uint32_t)mShadowInstancesScratch.size();
                     current.instanceCount = 0;
                 }
 
-                InstanceData inst{};
-                inst.world = TransformToWorld(sp->transform);
-                inst.normal = WorldToNormalMatrix(inst.world);
-                inst.albedo[0] = sp->albedo.x;
-                inst.albedo[1] = sp->albedo.y;
-                inst.albedo[2] = sp->albedo.z;
-                inst.albedo[3] = sp->albedo.w;
-                inst.roughnessMetallic[0] = sp->roughness;
-                inst.roughnessMetallic[1] = sp->metallic;
-                inst.lightMask = sp->lightMask;
-                inst.flags = sp->flags;
-
-                mShadowInstancesScratch.push_back(inst);
+                mShadowInstancesScratch.push_back(sp->inst);
                 current.instanceCount++;
             }
 
             if (currentMesh && current.instanceCount > 0)
                 mShadowDrawBatchesPerCascade[c].push_back(current);
+
+            if ((keep & (1u << c)) == 0)
+                for (const MergedMesh& m : mMerged)
+                    for (const MergedMesh::Part& part : m.parts)
+                    {
+                        const Float3 half{ (part.box.max.x - part.box.min.x) * 0.5f, (part.box.max.y - part.box.min.y) * 0.5f, (part.box.max.z - part.box.min.z) * 0.5f };
+                        const Float3 center{ part.box.min.x + half.x, part.box.min.y + half.y, part.box.min.z + half.z };
+                        if (!m.castsShadows || !intersectsCascade(center, std::sqrt(half.x * half.x + half.y * half.y + half.z * half.z), cascadeViewProj[c]))
+                            continue;
+                        const MergedMesh::Level& level = part.levels[(size_t)std::max(PickLevel(part.levels, mShadows->CascadeInfo()[c]), 0)];
+                        ShadowsD3D11::DrawBatch b{};
+                        b.vb = m.vb;
+                        b.ib = m.ib;
+                        b.place = mMergedPlace;
+                        b.firstIndex = level.first;
+                        b.indexCount = level.count;
+                        b.instanceCount = 1;
+                        mShadowDrawBatchesPerCascade[c].push_back(b);
+                    }
         }
 
         static bool sPrintedShadowCasterStats = false;
@@ -2132,53 +2466,6 @@ void RenderSystemD3D11::RenderGeometryPass(
 
         bool anyBatches = false;
 
-        // Most of the scene stands still, so a map drawn from the same matrix and the
-        // same casters is still right. When only something moving has changed, the
-        // wider cascades catch up every fourth or eighth frame, where it cannot be seen.
-        uint32_t keep = 0;
-        if (settings.cinematic)
-        {
-            auto mix = [](uint64_t h, const void* data, size_t size)
-            {
-                const unsigned char* b = static_cast<const unsigned char*>(data);
-                for (size_t i = 0; i + 4 <= size; i += 4)
-                {
-                    uint32_t word;
-                    std::memcpy(&word, b + i, 4);
-                    h = (h ^ word) * 1099511628211ull;
-                }
-                return h;
-            };
-            ++mShadowFrame;
-            ID3D11ShaderResourceView* map = mShadows->ShadowSRV();
-            for (uint32_t c = 0; c < cascades; ++c)
-            {
-                ShadowDrawn now;
-                now.view = mix(mix(14695981039346656037ull, &cascadeViewProj[c], sizeof(Mat4x4)), &map, sizeof(map));
-                now.view = mix(now.view, &settings.shadowMapSize, sizeof(settings.shadowMapSize));
-                now.casters = 14695981039346656037ull;
-                for (const SnapshotItem* item : mShadowCasterPtrs[c])
-                {
-                    now.casters = mix(now.casters, &item->mesh, sizeof(item->mesh));
-                    now.casters = mix(now.casters, &item->transform, sizeof(item->transform));
-                }
-                // The nearest map follows the leaves as they move.
-                if (c == 0 && mCutout)
-                {
-                    const uint32_t step = mCutout->WindStep();
-                    now.casters = mix(now.casters, &step, sizeof(step));
-                }
-                const bool due = now.view != mShadowDrawn[c].view ||
-                                 (now.casters != mShadowDrawn[c].casters && mShadowFrame % (c == 0 ? 1u : 2u << c) == 0);
-                if (due)
-                    mShadowDrawn[c] = now;
-                else
-                    keep |= 1u << c;
-            }
-        }
-        for (uint32_t c = 0; c < cascades; ++c)
-            if ((keep & (1u << c)) != 0)
-                mShadowDrawBatchesPerCascade[c].clear();
         for (uint32_t c = 0; c < cascades; ++c)
             anyBatches = anyBatches || !mShadowDrawBatchesPerCascade[c].empty();
 
@@ -2308,18 +2595,7 @@ void RenderSystemD3D11::RenderGeometryPass(
                 current.mesh = sp->mesh;
             }
 
-            InstanceData inst{};
-            inst.world = TransformToWorld(sp->transform);
-            inst.normal = WorldToNormalMatrix(inst.world);
-            inst.albedo[0] = sp->albedo.x;
-            inst.albedo[1] = sp->albedo.y;
-            inst.albedo[2] = sp->albedo.z;
-            inst.albedo[3] = sp->albedo.w;
-            inst.roughnessMetallic[0] = sp->roughness;
-            inst.roughnessMetallic[1] = sp->metallic;
-            inst.lightMask = sp->lightMask;
-            inst.flags = sp->flags;
-            mPointShadowInstancesScratch.push_back(inst);
+            mPointShadowInstancesScratch.push_back(sp->inst);
             current.instanceCount++;
         }
         if (currentMesh && current.instanceCount > 0)
@@ -2734,18 +3010,18 @@ PointShadowPassDone:
         const CinematicD3D11::View camera{ viewProj, cameraPos };
 
         // A second draw list for the mirror, culled by the mirrored frustum.
-        PreparedFrame mirrorList;
+        PreparedFrame& mirrorList = mMirrorScratch;
+        mirrorList.instances.clear();
         std::vector<const MaterialGpu*> mirrorMaterials;
         const int mirror = CinematicD3D11::VisibleMirror(cinematic, camera);
-        if (mirror >= 0)
+        const bool mirrorDue = mCinematic->MirrorDue(mirror, camera);
+        if (mirror >= 0 && mirrorDue)
         {
-            std::vector<SnapshotItem> items;
-            items.reserve(mSnapshotScratch.size());
-            for (const SnapshotItem& item : mSnapshotScratch)
-                if (((cinematic.mirrorSkipIds >> ((uint32_t)(item.albedo.w + 0.5f) % 32u)) & 1u) == 0u)
-                    items.push_back(item);
+            // The water blurs what it shows, so its picture can do with less.
+            Detail mirrorDetail = detail;
+            mirrorDetail.pixel *= 2.5f;
             const Mat4x4 mirroredViewProj = CinematicD3D11::Mirrored(camera, cinematic.mirrors[mirror].height).viewProj;
-            BuildPreparedFrame(items, Frustum::FromViewProjection(mirroredViewProj), mirrorList);
+            BuildPreparedFrame(mSnapshotScratch, Frustum::FromViewProjection(mirroredViewProj), mirrorList, cinematic.mirrorSkipIds, mirrorDetail);
             mirrorMaterials.resize(mirrorList.materials.size(), nullptr);
             for (size_t i = 0; i < mirrorList.materials.size(); ++i)
                 mirrorMaterials[i] = GetOrCreateMaterialGpu(mirrorList.materialKeys[i], mirrorList.materials[i]);
@@ -2754,25 +3030,39 @@ PointShadowPassDone:
         // Whatever stands somewhere else than it did is drawn once more, into the
         // velocity map.
         std::vector<InstanceData> movedInstances;
-        std::vector<Mat4x4> movedFrom;
-        std::vector<Mesh*> movedMeshes;
+        std::vector<Batch> movedBatches;
+        std::vector<const SnapshotItem*> moved;
         for (const SnapshotItem& item : mSnapshotScratch)
         {
-            auto [place, fresh] = mPlaces.try_emplace(item.entity, item.transform);
-            if (fresh || std::memcmp(&place->second, &item.transform, sizeof(Transform)) == 0)
+            if (!item.moved)
                 continue;
-            const Transform before = place->second;
-            place->second = item.transform;
+            const Transform& before = item.before;
             const float dx = item.transform.position.x - cameraPos.x, dz = item.transform.position.z - cameraPos.z;
             // Hidden things are scaled to nothing; far ones move by less than a pixel.
             if (!item.mesh || !item.mesh->vb || !item.mesh->ib || !item.mesh->card.empty() ||
                 item.transform.scale.x == 0.0f || before.scale.x == 0.0f || dx * dx + dz * dz > 250.0f * 250.0f)
                 continue;
+            moved.push_back(&item);
+        }
+        std::sort(moved.begin(), moved.end(), [&](const SnapshotItem* a, const SnapshotItem* b)
+                  { return a->mesh != b->mesh ? (uintptr_t)a->mesh < (uintptr_t)b->mesh : LevelOf(*a, detail) < LevelOf(*b, detail); });
+        for (const SnapshotItem* item : moved)
+        {
+            // The same level as in the picture, or the depths would not agree.
+            const int level = LevelOf(*item, detail);
+            if (movedBatches.empty() || movedBatches.back().mesh != item->mesh || movedBatches.back().level != level)
+            {
+                Batch batch{};
+                batch.mesh = item->mesh;
+                batch.level = level;
+                batch.startInstance = (uint32_t)movedInstances.size();
+                movedBatches.push_back(batch);
+            }
             InstanceData data{};
-            data.world = TransformToWorld(item.transform);
+            data.world = item->inst.world;
+            data.normal = TransformToWorld(item->before); // VSMoved reads last frame's place here
             movedInstances.push_back(data);
-            movedFrom.push_back(TransformToWorld(before));
-            movedMeshes.push_back(item.mesh);
+            movedBatches.back().instanceCount++;
         }
 
         const size_t mainCount = frame.instances.size();
@@ -2788,6 +3078,20 @@ PointShadowPassDone:
         std::memcpy((InstanceData*)instances.pData + mainCount, mirrorList.instances.data(), mirrorList.instances.size() * sizeof(InstanceData));
         std::memcpy((InstanceData*)instances.pData + movedStart, movedInstances.data(), movedInstances.size() * sizeof(InstanceData));
         ctx->Unmap(mInstanceVB, 0);
+
+        auto drawIndexed = [&](const Batch& b, uint32_t firstInstance)
+        {
+            if (b.level < 0)
+            {
+                ctx->IASetIndexBuffer(b.mesh->ib, DXGI_FORMAT_R16_UINT, 0);
+                ctx->DrawIndexedInstanced((UINT)b.mesh->indices.size(), b.instanceCount, 0, 0, firstInstance + b.startInstance);
+                return;
+            }
+            const MeshLevels& levels = mLevels.at(b.mesh);
+            const MeshLevels::Level& level = levels.levels[(size_t)b.level];
+            ctx->IASetIndexBuffer(levels.ib, DXGI_FORMAT_R32_UINT, 0);
+            ctx->DrawIndexedInstanced(level.count, b.instanceCount, level.first, 0, firstInstance + b.startInstance);
+        };
 
         auto draw = [&](const PreparedFrame& list, const std::vector<const MaterialGpu*>& materials, uint32_t firstInstance, bool cutout)
         {
@@ -2807,8 +3111,7 @@ PointShadowPassDone:
                 UINT strides[2] = { (UINT)sizeof(VertexPN), (UINT)sizeof(InstanceData) };
                 UINT offsets[2] = { 0u, 0u };
                 ctx->IASetVertexBuffers(0, 2, vbs, strides, offsets);
-                ctx->IASetIndexBuffer(b.mesh->ib, DXGI_FORMAT_R16_UINT, 0);
-                ctx->DrawIndexedInstanced((UINT)b.mesh->indices.size(), b.instanceCount, 0, 0, firstInstance + b.startInstance);
+                drawIndexed(b, firstInstance);
             }
         };
 
@@ -2828,19 +3131,56 @@ PointShadowPassDone:
             ctx->VSSetConstantBuffers(0, 1, &mCameraCB);
             ctx->PSSetConstantBuffers(0, 1, &mCameraCB);
         };
-        out.drawScene = [&]() { draw(frame, frameMaterials, 0u, false); };
-        out.movedFrom = std::move(movedFrom);
-        out.drawMoved = [&](size_t i)
+        if (!movedBatches.empty())
+            out.drawMoved = [&]()
+            {
+                for (const Batch& b : movedBatches)
+                {
+                    ID3D11Buffer* vbs[2] = { b.mesh->vb, mInstanceVB };
+                    UINT strides[2] = { (UINT)sizeof(VertexPN), (UINT)sizeof(InstanceData) };
+                    UINT offsets[2] = { 0u, 0u };
+                    ctx->IASetVertexBuffers(0, 2, vbs, strides, offsets);
+                    drawIndexed(b, (uint32_t)movedStart);
+                }
+            };
+        // Merged meshes first, then whatever is drawn by instance.
+        auto drawMerged = [&](const Mat4x4& seenFrom, uint32_t skipIds, float pixel)
         {
-            const Mesh* mesh = movedMeshes[i];
-            ID3D11Buffer* vbs[2] = { mesh->vb, mInstanceVB };
-            UINT strides[2] = { (UINT)sizeof(VertexPN), (UINT)sizeof(InstanceData) };
-            UINT offsets[2] = { 0u, 0u };
-            ctx->IASetVertexBuffers(0, 2, vbs, strides, offsets);
-            ctx->IASetIndexBuffer(mesh->ib, DXGI_FORMAT_R16_UINT, 0);
-            ctx->DrawIndexedInstanced((UINT)mesh->indices.size(), 1, 0, 0, (UINT)(movedStart + i));
+            if (mMerged.empty() || !surface->MergedLayout())
+                return;
+            const Frustum seen = Frustum::FromViewProjection(seenFrom);
+            ctx->IASetInputLayout(surface->MergedLayout());
+            for (const MergedMesh& m : mMerged)
+            {
+                if ((m.ids & skipIds) != 0)
+                    continue;
+                bool bound = false;
+                for (const MergedMesh::Part& part : m.parts)
+                {
+                    if (!seen.Intersects(part.box))
+                        continue;
+                    if (!bound)
+                    {
+                        ID3D11Buffer* vbs[3] = { m.vb, mMergedPlace, m.surface };
+                        UINT strides[3] = { (UINT)sizeof(VertexPN), (UINT)sizeof(InstanceData), 32u };
+                        UINT offsets[3] = { 0u, 0u, 0u };
+                        ctx->IASetVertexBuffers(0, 3, vbs, strides, offsets);
+                        ctx->IASetIndexBuffer(m.ib, DXGI_FORMAT_R32_UINT, 0);
+                        bound = true;
+                    }
+                    const MergedMesh::Level& level = part.levels[(size_t)std::max(PickLevel(part.levels, Away(part.box, cameraPos) * pixel), 0)];
+                    ctx->DrawIndexedInstanced(level.count, 1, level.first, 0, 0);
+                }
+            }
+            ctx->IASetInputLayout(surface->InputLayout());
         };
-        out.drawMirrored = [&]() { draw(mirrorList, mirrorMaterials, (uint32_t)mainCount, false); };
+        out.drawScene = [&]() { drawMerged(camera.viewProj, 0u, detail.pixel); draw(frame, frameMaterials, 0u, false); };
+        out.drawMirror = mirrorDue;
+        out.drawMirrored = [&]()
+        {
+            drawMerged(CinematicD3D11::Mirrored(camera, cinematic.mirrors[mirror].height).viewProj, cinematic.mirrorSkipIds, detail.pixel * 2.5f);
+            draw(mirrorList, mirrorMaterials, (uint32_t)mainCount, false);
+        };
         out.cutout = mCutout && mCutout->Ready() ? mCutout.get() : nullptr;
         out.drawCutouts = [&]() { draw(frame, frameMaterials, 0u, true); };
         out.drawCutoutsMirrored = [&]() { draw(mirrorList, mirrorMaterials, (uint32_t)mainCount, true); };

@@ -3,11 +3,16 @@
 #include "../../math/dxmath.h"
 #include "../../scene/frustum.h"
 #include "texture_manager_d3d11.h"
+#include "../../../platform/gpu_kind.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <string>
+#include <vector>
 
 namespace king::render::d3d11
 {
@@ -35,6 +40,8 @@ struct FrameData
     float stars[4];
     float cars[CinematicSettings::kMaxCars][4];
     float carCount[4];
+    float output[4], jitter[4];
+    Mat4x4 mirrorViewProj;
 };
 static_assert(sizeof(FrameData) % 16 == 0, "FrameData must be 16-byte aligned");
 
@@ -115,6 +122,54 @@ void Update(ID3D11DeviceContext* ctx, ID3D11Buffer* buffer, const T& data)
         ctx->Unmap(buffer, 0);
     }
 }
+
+// KING_PASS_TIMES=1 prints how long each pass takes on the GPU. Waiting for every pass
+// slows the frame, so the total is higher than a normal frame.
+class PassTimes
+{
+public:
+    void Begin(ID3D11DeviceContext* ctx)
+    {
+        if (!mOn)
+            return;
+        ctx->Flush();
+        mLast = Clock::now();
+    }
+    void Mark(ID3D11DeviceContext* ctx, const char* name)
+    {
+        if (!mOn)
+            return;
+        ctx->Flush();
+        const Clock::time_point now = Clock::now();
+        auto row = std::find_if(mRows.begin(), mRows.end(), [&](const auto& r) { return r.first == name; });
+        if (row == mRows.end())
+            row = mRows.insert(mRows.end(), { name, 0.0 });
+        if (mFrames >= kWarmup)
+            row->second += std::chrono::duration<double, std::milli>(now - mLast).count();
+        mLast = now;
+    }
+    void End()
+    {
+        if (!mOn || ++mFrames != kWarmup + kFrames)
+            return;
+        double total = 0.0;
+        for (const auto& [name, ms] : mRows)
+        {
+            std::printf("Pass: %-10s %6.2f ms\n", name.c_str(), ms / kFrames);
+            total += ms / kFrames;
+        }
+        std::printf("Pass: %-10s %6.2f ms\n", "total", total);
+    }
+
+private:
+    using Clock = std::chrono::steady_clock;
+    static constexpr int kWarmup = 40, kFrames = 60;
+    const bool mOn = std::getenv("KING_PASS_TIMES") != nullptr;
+    std::vector<std::pair<std::string, double>> mRows;
+    Clock::time_point mLast;
+    int mFrames = 0;
+};
+PassTimes gPassTimes;
 
 void UnbindPixelResources(ID3D11DeviceContext* ctx)
 {
@@ -199,7 +254,7 @@ bool CinematicD3D11::Initialize(RenderDeviceD3D11& device, king::ShaderCache& ca
         return false;
     }
     D3D11_BUFFER_DESC movedDesc{};
-    movedDesc.ByteWidth = 2 * sizeof(Mat4x4);
+    movedDesc.ByteWidth = sizeof(Mat4x4);
     movedDesc.Usage = D3D11_USAGE_DYNAMIC;
     movedDesc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
     movedDesc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
@@ -220,7 +275,7 @@ bool CinematicD3D11::Initialize(RenderDeviceD3D11& device, king::ShaderCache& ca
 void CinematicD3D11::Shutdown()
 {
     for (Target* t : { &mScene, &mVelocity, &mDepth, &mMirror, &mMirrorDepth, &mAo, &mAoBlur, &mVolume, &mComposite, &mHistory[0], &mHistory[1],
-                       &mLuminance, &mAdapted[0], &mAdapted[1], &mSkyMap, &mSunSeen })
+                       &mLuminance, &mAdapted[0], &mAdapted[1], &mSkyMap, &mSunSeen, &mProbes })
         t->Release();
     for (Target& t : mBloom)
         t.Release();
@@ -247,6 +302,7 @@ void CinematicD3D11::Shutdown()
     Release(mStarSRV);
     mStarsLoaded.clear();
     mSkyVersion = 0;
+    mProbeVersion = 0;
     mQuality = ~0u;
     mHistoryValid = false;
     mDevice = nullptr;
@@ -309,25 +365,39 @@ bool CinematicD3D11::CreateDepth(ID3D11Device* device, Target& t, uint32_t w, ui
 bool CinematicD3D11::EnsureTargets(RenderDeviceD3D11& device, const CinematicSettings& s)
 {
     ID3D11Device* d = device.Device();
-    const uint32_t w = device.BackBufferWidth(), h = device.BackBufferHeight();
+    const uint32_t outW = device.BackBufferWidth(), outH = device.BackBufferHeight();
+    // Shading costs by the pixel, so past a certain size more pixels buy little: the
+    // temporal filter finds the detail between them over a few frames.
+    float scale = s.renderScale;
+    if (const char* full = std::getenv("KING_RENDER_SCALE")) scale = (float)std::atof(full); // recordings draw every pixel
+    if (scale <= 0.0f)
+    {
+        const float budget = s.quality == RenderQuality::High ? 0.8e6f : s.quality == RenderQuality::Medium ? 0.6e6f : 0.4e6f;
+        scale = std::max(std::sqrt(budget / std::max((float)outW * (float)outH, 1.0f)), 0.4f);
+    }
+    scale = s.antiAliasing ? std::clamp(scale, 0.25f, 1.0f) : 1.0f;
+    const uint32_t w = std::max((uint32_t)std::lround((float)outW * scale), 1u), h = std::max((uint32_t)std::lround((float)outH * scale), 1u);
     const bool low = s.quality == RenderQuality::Low;
     const uint32_t part = low ? 4u : 2u; // volumetric resolution divisor
     // A half size mirror crawls as the camera moves, so it is full size except on Low.
     const uint32_t mirrorPart = low ? 2u : 1u;
-    if (mScene.width != w || mScene.height != h || mQuality != (uint32_t)s.quality)
+    if (mScene.width != w || mScene.height != h || mHistory[0].width != outW || mHistory[0].height != outH || mQuality != (uint32_t)s.quality)
+    {
         mHistoryValid = false;
+        mMirrorShown = -1;
+    }
     mQuality = (uint32_t)s.quality;
 
     const DXGI_FORMAT hdr = DXGI_FORMAT_R16G16B16A16_FLOAT;
     bool ok = Create(d, mScene, w, h, hdr) && Create(d, mVelocity, w, h, DXGI_FORMAT_R16G16_FLOAT) && CreateDepth(d, mDepth, w, h) && Create(d, mMirror, w / mirrorPart, h / mirrorPart, hdr, true) &&
               CreateDepth(d, mMirrorDepth, std::max(w / mirrorPart, 1u), std::max(h / mirrorPart, 1u)) && Create(d, mAo, w / 2, h / 2, DXGI_FORMAT_R16G16_FLOAT) &&
               Create(d, mAoBlur, w / 2, h / 2, DXGI_FORMAT_R16G16_FLOAT) && Create(d, mVolume, w / part, h / part, hdr) &&
-              Create(d, mComposite, w, h, hdr) && Create(d, mHistory[0], w, h, hdr) && Create(d, mHistory[1], w, h, hdr) &&
+              Create(d, mComposite, w, h, hdr) && Create(d, mHistory[0], outW, outH, hdr) && Create(d, mHistory[1], outW, outH, hdr) &&
               Create(d, mLuminance, 64, 36, DXGI_FORMAT_R16_FLOAT) && Create(d, mAdapted[0], 1, 1, DXGI_FORMAT_R16_FLOAT) &&
               Create(d, mAdapted[1], 1, 1, DXGI_FORMAT_R16_FLOAT) &&
               Create(d, mSunSeen, 1, 1, DXGI_FORMAT_R16_FLOAT);
     for (int i = 0; i < kBloomLevels && ok; ++i)
-        ok = Create(d, mBloom[i], w >> (i + 1), h >> (i + 1), hdr);
+        ok = Create(d, mBloom[i], outW >> (i + 1), outH >> (i + 1), hdr);
     return ok;
 }
 
@@ -355,6 +425,31 @@ void CinematicD3D11::UploadSky(ID3D11DeviceContext* ctx, const SkyProbe& sky)
             ctx->UpdateSubresource(mSkyMap.texture, (UINT)level, nullptr, sky.levels[level].data(), w * 8, 0);
     }
     mSkyVersion = sky.version;
+}
+
+void CinematicD3D11::UploadProbes(ID3D11DeviceContext* ctx, const ProbeVolume& probes)
+{
+    constexpr UINT w = ProbeVolume::kWidth, h = ProbeVolume::kDepth, slices = ProbeVolume::kLayers * 4;
+    if (probes.texels.size() != (size_t)w * h * slices * 4)
+        return;
+    if (!mProbes.texture)
+    {
+        D3D11_TEXTURE2D_DESC td{};
+        td.Width = w;
+        td.Height = h;
+        td.MipLevels = 1;
+        td.ArraySize = slices;
+        td.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+        td.SampleDesc.Count = 1;
+        td.Usage = D3D11_USAGE_DEFAULT;
+        td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        if (FAILED(mDevice->Device()->CreateTexture2D(&td, nullptr, &mProbes.texture)) ||
+            FAILED(mDevice->Device()->CreateShaderResourceView(mProbes.texture, nullptr, &mProbes.srv)))
+            return;
+    }
+    for (UINT i = 0; i < slices; ++i)
+        ctx->UpdateSubresource(mProbes.texture, i, nullptr, &probes.texels[(size_t)i * w * h * 4], w * 8, 0);
+    mProbeVersion = probes.version;
 }
 
 // One texture array per map kind, so every material is bound at once and draws do
@@ -498,6 +593,19 @@ int CinematicD3D11::VisibleMirror(const CinematicSettings& s, const View& view)
     return best;
 }
 
+bool CinematicD3D11::MirrorDue(int mirror, const View& view) const
+{
+    if (!mHistoryValid || mirror != mMirrorShown || mFrameIndex != mMirrorFrame)
+        return true;
+    const Float3 &a = view.position, &b = mMirrorView.position;
+    const float dx = a.x - b.x, dy = a.y - b.y, dz = a.z - b.z;
+    if (dx * dx + dy * dy + dz * dz > 0.25f)
+        return true;
+    // The w column of a view projection is the direction looked in.
+    const float *v = view.viewProj.m, *w = mMirrorView.viewProj.m;
+    return v[3] * w[3] + v[7] * w[7] + v[11] * w[11] < 0.9998f; // about a degree
+}
+
 CinematicD3D11::View CinematicD3D11::Mirrored(const View& view, float height)
 {
     // Row vectors: reflect about y = height, then apply the camera.
@@ -546,8 +654,11 @@ void CinematicD3D11::Render(RenderDeviceD3D11& device, const CinematicSettings& 
     ID3D11DeviceContext* ctx = device.Context();
     if (!mFrameCB || !EnsureTargets(device, s))
         return;
+    gPassTimes.Begin(ctx);
     if (s.sky && (s.sky->version != mSkyVersion || !mSkyMap.srv))
         UploadSky(ctx, *s.sky);
+    if (s.probes && (s.probes->version != mProbeVersion || !mProbes.srv))
+        UploadProbes(ctx, *s.probes);
 
     if (s.materialFolder != mMaterialsLoaded && !s.materials.empty())
         LoadMaterials(s);
@@ -572,12 +683,18 @@ void CinematicD3D11::Render(RenderDeviceD3D11& device, const CinematicSettings& 
 
     // Sub-pixel camera offset from a short low discrepancy sequence.
     View view = frame.view;
+    const float outW = (float)device.BackBufferWidth(), outH = (float)device.BackBufferHeight();
+    float jitterX = 0.0f, jitterY = 0.0f;
     if (s.antiAliasing && !frame.debugView)
     {
         Mat4x4 jitter;
-        const uint32_t i = mFrameIndex % 8u + 1u;
-        jitter.m[12] = (Halton(i, 2) - 0.5f) * 2.0f / w;
-        jitter.m[13] = (Halton(i, 3) - 0.5f) * 2.0f / h;
+        // The smaller the scene is drawn, the more places it takes to cover every pixel.
+        const uint32_t places = std::clamp((uint32_t)(8.0f * outW * outH / (w * h)), 8u, 48u);
+        const uint32_t i = mFrameIndex % places + 1u;
+        jitterX = Halton(i, 2) - 0.5f;
+        jitterY = Halton(i, 3) - 0.5f;
+        jitter.m[12] = jitterX * 2.0f / w;
+        jitter.m[13] = jitterY * 2.0f / h;
         view.viewProj = dx::StoreMat4x4(dx::LoadMat4x4(view.viewProj) * dx::LoadMat4x4(jitter));
     }
 
@@ -591,7 +708,7 @@ void CinematicD3D11::Render(RenderDeviceD3D11& device, const CinematicSettings& 
     Set4(f.sun, s.sunDirection[0], s.sunDirection[1], s.sunDirection[2], s.starBrightness);
     Set4(f.key, s.keyDirection[0], s.keyDirection[1], s.keyDirection[2], mirror >= 0 ? s.mirrors[mirror].height : -1000.0f);
     Set4(f.keyRgb, s.keyColor[0], s.keyColor[1], s.keyColor[2], s.volumetrics && !low ? s.fogDensity : 0.0f);
-    Set4(f.toggles, s.imageBasedLight && mSkyMap.srv ? 1.0f : 0.0f, s.groundBounce ? 1.0f : 0.0f, ao ? 1.0f : 0.0f, mirror >= 0 ? 1.0f : 0.0f);
+    Set4(f.toggles, s.imageBasedLight && mSkyMap.srv ? 1.0f : 0.0f, s.groundBounce ? 1.0f : 0.0f, ao && mHistoryValid ? 1.0f : 0.0f, mirror >= 0 ? 1.0f : 0.0f);
     Set4(f.toggles2, s.detailTextures && mMaterialSRV[2] ? 1.0f : 0.0f, (float)s.quality, s.exposure, s.bloom ? s.bloomStrength : 0.0f);
     Set4(f.post, s.autoExposure ? 1.0f : 0.0f, s.antiAliasing ? 1.0f : 0.0f, mHistoryValid ? 1.0f : 0.0f, (float)std::min(s.lampCount, CinematicSettings::kMaxLamps));
     std::memcpy(f.cascadeInfo, frame.cascadeInfo, sizeof(f.cascadeInfo));
@@ -605,7 +722,17 @@ void CinematicD3D11::Render(RenderDeviceD3D11& device, const CinematicSettings& 
     }
     Set4(f.stars, s.siderealTime, 0.0f, 0.0f, 0.0f);
     std::memcpy(f.cars, s.cars, sizeof(f.cars));
-    Set4(f.carCount, static_cast<float>(s.carCount), 0.0f, 0.0f, 0.0f);
+    if (mirror >= 0 && frame.drawMirror)
+    {
+        mMirrorViewProj = view.viewProj;
+        mMirrorView = frame.view;
+        mMirrorShown = mirror;
+        mMirrorFrame = mFrameIndex;
+    }
+    f.mirrorViewProj = mMirrorViewProj;
+    Set4(f.output, outW, outH, 1.0f / outW, 1.0f / outH);
+    Set4(f.jitter, jitterX, -jitterY, std::log2(w / outW), w / outW);
+    Set4(f.carCount, static_cast<float>(s.carCount), s.zoom, s.groundBounce && mProbes.srv ? 1.0f : 0.0f, s.detailZoom);
     Update(ctx, mFrameCB, f);
 
     ctx->PSSetConstantBuffers(5, 1, &mFrameCB);
@@ -632,7 +759,7 @@ void CinematicD3D11::Render(RenderDeviceD3D11& device, const CinematicSettings& 
     };
 
     // Mirrored view.
-    if (mirror >= 0)
+    if (mirror >= 0 && frame.drawMirror)
     {
         const View mirrored = Mirrored(view, s.mirrors[mirror].height);
         frame.setCamera(mirrored);
@@ -646,6 +773,7 @@ void CinematicD3D11::Render(RenderDeviceD3D11& device, const CinematicSettings& 
         ctx->RSSetScissorRects(1, &rect);
         ctx->PSSetShaderResources(12, 1, &mSkyMap.srv);
         ctx->PSSetShaderResources(4, 1, &mStarSRV);
+        ctx->PSSetShaderResources(9, 1, &mProbes.srv);
         ctx->PSSetShaderResources(6, 3, mMaterialSRV);
         frame.drawMirrored();
         if (frame.cutout)
@@ -660,39 +788,38 @@ void CinematicD3D11::Render(RenderDeviceD3D11& device, const CinematicSettings& 
         ctx->GenerateMips(mMirror.srv);
     }
 
-    // Depth prepass: feeds occlusion and means every pixel is shaded once.
+    gPassTimes.Mark(ctx, "mirror");
+    // Lighting. A tile based GPU works out what is hidden before it shades, so it needs
+    // no depth pass of its own; others get one, which means every pixel is shaded once.
     frame.setCamera(view);
     const D3D11_VIEWPORT full{ 0.0f, 0.0f, w, h, 0.0f, 1.0f };
     ctx->ClearDepthStencilView(mDepth.dsv, D3D11_CLEAR_DEPTH, 1.0f, 0);
-    ctx->OMSetRenderTargets(0, nullptr, mDepth.dsv);
-    bindSurface(full, device.RS(), device.DSS(), nullptr);
-    frame.drawScene();
-    if (frame.cutout)
+    const bool depthFirst = king::gfx::NeedsDepthFirst();
+    if (depthFirst)
     {
-        frame.cutout->Bind(ctx, frame.cutout->Vertex(), frame.cutout->Depth());
-        ctx->RSSetState(frame.cutout->TwoSided());
-        frame.drawCutouts();
+        ctx->OMSetRenderTargets(0, nullptr, mDepth.dsv);
+        bindSurface(full, device.RS(), device.DSS(), nullptr);
+        frame.drawScene();
+        if (frame.cutout)
+        {
+            frame.cutout->Bind(ctx, frame.cutout->Vertex(), frame.cutout->Depth());
+            ctx->RSSetState(frame.cutout->TwoSided());
+            frame.drawCutouts();
+        }
+        gPassTimes.Mark(ctx, "depth");
     }
-
-    if (ao)
-    {
-        ctx->PSSetShaderResources(13, 1, &mDepth.srv);
-        Pass(ctx, "PSAo", mAo);
-        Pass(ctx, "PSAoBlurX", mAoBlur, 0.0f, 0.0f, &mAo);
-        Pass(ctx, "PSAoBlurY", mAo, 0.0f, 0.0f, &mAoBlur);
-    }
-
-    // Lighting.
     const float black[4] = {};
     ctx->ClearRenderTargetView(mScene.rtv, black);
     ctx->ClearRenderTargetView(mVelocity.rtv, black);
     ctx->OMSetRenderTargets(1, &mScene.rtv, mDepth.dsv);
-    bindSurface(full, device.RS(), mDepthEqual, psSurface);
+    bindSurface(full, device.RS(), depthFirst ? mDepthEqual : device.DSS(), psSurface);
     ID3D11ShaderResourceView* maps[3] = { mMirror.srv, mAo.srv, mSkyMap.srv };
     ctx->PSSetShaderResources(10, 3, maps);
     ctx->PSSetShaderResources(4, 1, &mStarSRV);
+        ctx->PSSetShaderResources(9, 1, &mProbes.srv);
     ctx->PSSetShaderResources(6, 3, mMaterialSRV);
     frame.drawScene();
+    gPassTimes.Mark(ctx, "surfaces");
     if (frame.cutout)
     {
         frame.cutout->Bind(ctx, frame.cutout->Vertex(), frame.cutout->Lit());
@@ -703,32 +830,45 @@ void CinematicD3D11::Render(RenderDeviceD3D11& device, const CinematicSettings& 
         ctx->OMSetRenderTargets(1, targets, mDepth.dsv);
         ctx->RSSetState(device.RS());
     }
-    // Grass is left out of the prepass: occlusion then comes from the ground under
-    // it, which is steady, and blades still write depth for everything that follows.
+    gPassTimes.Mark(ctx, "leaves");
+    // Measured here for the next frame to use, before there is grass: occlusion then
+    // comes from the ground under it, which is steady.
+    if (ao)
+    {
+        UnbindPixelResources(ctx);
+        ctx->PSSetShaderResources(13, 1, &mDepth.srv);
+        Pass(ctx, "PSAo", mAo);
+        Pass(ctx, "PSAoBlurX", mAoBlur, 0.0f, 0.0f, &mAo);
+        Pass(ctx, "PSAoBlurY", mAo, 0.0f, 0.0f, &mAoBlur);
+        ctx->OMSetRenderTargets(1, &mScene.rtv, mDepth.dsv);
+        bindSurface(full, device.RS(), device.DSS(), psGrass);
+        ctx->PSSetShaderResources(10, 3, maps);
+        ctx->PSSetShaderResources(6, 3, mMaterialSRV);
+        ctx->PSSetShaderResources(9, 1, &mProbes.srv);
+    }
+    gPassTimes.Mark(ctx, "ao");
     if (s.grass && s.grassField && !frame.debugView)
     {
         ctx->OMSetDepthStencilState(device.DSS(), 0);
         ctx->PSSetShader(psGrass, nullptr, 0);
         mGrass.Draw(ctx, device.Device(), *s.grassField, view.viewProj, view.position, s.seconds, s.quality);
     }
+    gPassTimes.Mark(ctx, "grass");
     // Last, so that whatever stands in front of a moving thing hides its motion too.
     ID3D11PixelShader* psMoved = mFullscreen.GetOrCreatePS(device, *mCache, mSurfacePath, "PSMoved", {}, &error);
-    if (psMoved && !frame.movedFrom.empty() && s.antiAliasing)
+    if (psMoved && frame.drawMoved && s.antiAliasing)
     {
         ctx->OMSetRenderTargets(1, &mVelocity.rtv, mDepth.dsv);
         bindSurface(full, mMovedRaster, mDepthEqual, psMoved);
         ctx->VSSetShader(mMovedVS, nullptr, 0);
         ctx->VSSetConstantBuffers(8, 1, &mMovedCB);
-        for (size_t i = 0; i < frame.movedFrom.size(); ++i)
-        {
-            const Mat4x4 matrices[2] = { frame.movedFrom[i], mHistoryValid ? mPreviousViewProj : frame.view.viewProj };
-            Update(ctx, mMovedCB, matrices);
-            frame.drawMoved(i);
-        }
+        Update(ctx, mMovedCB, mHistoryValid ? mPreviousViewProj : frame.view.viewProj);
+        frame.drawMoved();
     }
     UnbindPixelResources(ctx);
     ctx->OMSetRenderTargets(0, nullptr, nullptr);
 
+    gPassTimes.Mark(ctx, "moved");
     const Target* image = &mScene;
     if (s.volumetrics && !frame.debugView)
     {
@@ -744,6 +884,7 @@ void CinematicD3D11::Render(RenderDeviceD3D11& device, const CinematicSettings& 
         image = &mComposite;
     }
 
+    gPassTimes.Mark(ctx, "volume");
     const uint32_t now = mFrameIndex & 1u, before = now ^ 1u;
     if (s.antiAliasing && !frame.debugView)
     {
@@ -754,6 +895,7 @@ void CinematicD3D11::Render(RenderDeviceD3D11& device, const CinematicSettings& 
         image = &mHistory[now];
     }
 
+    gPassTimes.Mark(ctx, "taa");
     const bool flare = s.lensFlare && !low && !frame.debugView;
     if (flare)
     {
@@ -771,6 +913,7 @@ void CinematicD3D11::Render(RenderDeviceD3D11& device, const CinematicSettings& 
             Pass(ctx, "PSBloomUp", mBloom[i], 0.0f, 0.0f, &mBloom[i + 1], true);
     }
 
+    gPassTimes.Mark(ctx, "bloom");
     if (s.autoExposure)
     {
         Pass(ctx, "PSLuminance", mLuminance, 0.0f, 0.0f, image);
@@ -792,8 +935,10 @@ void CinematicD3D11::Render(RenderDeviceD3D11& device, const CinematicSettings& 
         UnbindPixelResources(ctx);
     }
 
+    gPassTimes.Mark(ctx, "final");
     mPreviousViewProj = frame.view.viewProj;
     mHistoryValid = true;
+    gPassTimes.End();
 }
 
 } // namespace king::render::d3d11

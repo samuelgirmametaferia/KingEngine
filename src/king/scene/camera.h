@@ -19,6 +19,9 @@ struct PerspectiveParams
     float aspect = 16.0f / 9.0f;
     float nearZ = 0.1f;
     float farZ = 2000.0f;
+    // Slides the picture across the lens, in half screens, the way an architectural
+    // photograph keeps its uprights upright.
+    float shiftX = 0.0f, shiftY = 0.0f;
 };
 
 struct OrthographicParams
@@ -54,6 +57,7 @@ public:
     // 6DOF rotation: yaw/pitch/roll in radians (applied in local space).
     void RotateYawPitchRoll(float yawRadians, float pitchRadians, float rollRadians);
 
+    const PerspectiveParams& Perspective() const { return mPerspective; }
     void SetPerspective(const PerspectiveParams& p);
     void SetOrthographic(const OrthographicParams& o);
 

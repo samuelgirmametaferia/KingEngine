@@ -93,6 +93,9 @@ struct SkyBaker
 };
 
 Float3 SunDirection(float hours); // toward the sun; negative y at night
+// Astronomy instead of the art directed path: where the sun stands over the real campus
+// late in August, by clock time.
+void UseRealSun(bool real);
 Environment BakeEnvironment(float hours, int width = 128);
 bool BakeEnvironmentFromHdr(const char* path, Environment& out, int width = 128);
 Float3 EvaluateIrradiance(const Environment& env, Float3 normal);
@@ -125,6 +128,19 @@ struct Campus
 
     void Build(Scene& scene, Quality q);
     void SetTimeOfDay(Scene& scene, float hours);
+    // The reflecting pool with its lamps and benches is artistic licence: the real court
+    // is an open lawn. False shows it that way.
+    void SetPool(Scene& scene, bool shown);
+    bool hasPool = true;
+    std::vector<Entity> poolParts, turf;
+    struct Licence { Entity entity; Float3 scale; };
+    std::vector<Licence> licence;   // lamps and benches that go with the pool
+    // Court trees as they stood in the photograph, where fewer and larger ones frame the view.
+    struct Staged { Entity entity; Float3 position, scale; float x, size; };
+    std::vector<Staged> staged;
+    std::vector<uint32_t> poolCells; // of the grass map
+    size_t poolBox = 0;
+    float zoom = 1.0f; // how much longer the lens is than usual: detail levels reach as much further
 
     // Walks an eye position. velocity.x/z are metres per second; a positive velocity.y
     // jumps when grounded. Returns true while standing on something.

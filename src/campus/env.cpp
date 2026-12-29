@@ -11,8 +11,24 @@ namespace king::campus
 {
 using shading::float3;
 
+static bool gRealSun = false;
+void UseRealSun(bool real) { gRealSun = real; }
+
 Float3 SunDirection(float hours)
 {
+    if (gRealSun)
+    {
+        // 42.36 N, 71.09 W on 30 August, daylight saving time. The front looks 157 degrees
+        // from north, which is -Z here, and +X runs to its left as seen from the building.
+        const float d2r = 3.14159265f / 180.0f;
+        const float solar = (hours - 0.75f - 12.0f) * 15.0f * d2r, lat = 42.36f * d2r, decl = 9.0f * d2r;
+        const float up = std::sin(lat) * std::sin(decl) + std::cos(lat) * std::cos(decl) * std::cos(solar);
+        const float south = std::sin(lat) * std::cos(decl) * std::cos(solar) - std::cos(lat) * std::sin(decl);
+        const float west = std::cos(decl) * std::sin(solar);
+        const float turn = 23.0f * d2r; // the front is that far east of south
+        const float ahead = south * std::cos(turn) - west * std::sin(turn), left = south * std::sin(turn) + west * std::cos(turn);
+        return { -left, up, -ahead };
+    }
     // An art directed path rather than astronomy. The real equinox sun sets due west and
     // would leave the whole court in the west wing's shadow; here the low sun swings to
     // the south so golden hour lights the facade and throws long shadows up the lawn.

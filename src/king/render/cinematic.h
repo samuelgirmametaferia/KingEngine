@@ -5,6 +5,7 @@
 
 #include "../math/types.h"
 
+#include <cmath>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -27,6 +28,20 @@ struct SkyProbe
     std::vector<uint16_t> levels[kLevels]; // RGBA half float, row 0 is straight up
     float sh[9][4] = {};                   // irradiance / pi; the ground is left black
     uint32_t version = 0;                  // bump after changing the pixels
+};
+
+// Light arriving at a grid of points, four layers of the array per height: the average
+// over all directions, then how it leans along x, y and z. Irradiance / pi for a normal n
+// is a + dot(n, xyz).
+struct ProbeVolume
+{
+    static constexpr int kWidth = 39, kDepth = 58, kLayers = 8;
+    static constexpr float kCell = 4.0f, kOriginX = -76.0f, kOriginZ = -100.0f;
+    // Heights spread out upwards: 1, 4, 8, 14, 21, 29, 38 and 49 metres.
+    static float Height(int layer) { return 1.0f + 2.3f * (float)layer + 0.65f * (float)(layer * layer); }
+    static float Layer(float y) { return y <= 1.0f ? 0.0f : (-2.3f + std::sqrt(5.29f + 2.6f * (y - 1.0f))) / 1.3f; }
+    std::vector<uint16_t> texels; // RGBA half float
+    uint32_t version = 0;
 };
 
 enum class RenderQuality : uint32_t
@@ -61,6 +76,11 @@ struct CinematicSettings
     bool antiAliasing = true;
     bool grass = true;
     bool lensFlare = true;
+    // Size the scene is drawn at against the finished picture; temporal filtering brings
+    // back the difference. Zero picks one from the quality and the size of the window.
+    float renderScale = 0.0f;
+    float detailZoom = 1.0f; // detail levels reach this much further
+    float zoom = 1.0f; // how much longer the lens is than a 60 degree one
     const GrassField* grassField = nullptr;
 
     // Cars near the camera, each as x, z and half its length along its heading, so
@@ -70,6 +90,7 @@ struct CinematicSettings
     uint32_t carCount = 0;
 
     const SkyProbe* sky = nullptr;
+    const ProbeVolume* probes = nullptr;
 
     // Physically based material sets, <folder>/<name>/{color,normal,arm}.jpg with
     // ambient occlusion, roughness and metalness packed in arm. The position in the
@@ -96,6 +117,7 @@ struct CinematicSettings
     Mirror mirrors[2];
     uint32_t mirrorCount = 0;
     uint32_t mirrorSkipIds = 0; // bit per material id (albedo.a) left out of the mirror
+    uint32_t separateIds = 0;   // bit per material id whose shader needs the object's own place
 
     static constexpr uint32_t kMaxLamps = 24;
     struct Lamp

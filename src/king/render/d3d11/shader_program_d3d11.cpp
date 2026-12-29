@@ -28,6 +28,9 @@ void ShaderProgramD3D11::Destroy()
     tmp = (IUnknown*)mInputLayout;
     SafeRelease(tmp);
     mInputLayout = nullptr;
+    if (mMergedLayout)
+        mMergedLayout->Release();
+    mMergedLayout = nullptr;
 
     tmp = (IUnknown*)mPSMrt;
     SafeRelease(tmp);
@@ -130,6 +133,16 @@ bool ShaderProgramD3D11::Create(ID3D11Device* device, king::ShaderCache& cache, 
         Destroy();
         return false;
     }
+    for (D3D11_INPUT_ELEMENT_DESC& e : layout)
+        if (e.InputSlot == 1 && e.AlignedByteOffset >= 128)
+        {
+            e.InputSlot = 2;
+            e.AlignedByteOffset -= 128;
+            e.InputSlotClass = D3D11_INPUT_PER_VERTEX_DATA;
+            e.InstanceDataStepRate = 0;
+        }
+    (void)device->CreateInputLayout(layout, (UINT)(sizeof(layout) / sizeof(layout[0])), vs.bytecode->GetBufferPointer(),
+                                    vs.bytecode->GetBufferSize(), &mMergedLayout);
 
     return true;
 }
