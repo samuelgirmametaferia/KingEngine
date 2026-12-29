@@ -33,7 +33,7 @@ void CameraSystem::OnResize(Scene& scene, float aspect)
         if (!cc || !cc->primary)
             continue;
 
-        PerspectiveParams p;
+        PerspectiveParams p = cc->camera.Perspective();
         p.aspect = aspect;
         cc->camera.SetPerspective(p);
         break;

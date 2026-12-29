@@ -31,6 +31,7 @@ struct AppOptions
     float cameraYaw = 0.0f; // radians
     float cameraPitch = 0.0f; // radians, positive looks down
     bool drift = false;       // recording: move the --camera steadily each frame
+    std::string path;         // recording: one line per frame, x y z yaw pitch fov hour
     float driftX = 0.0f, driftZ = 0.0f, driftYaw = 0.0f; // metres and radians
 };
 
@@ -55,6 +56,7 @@ inline void PrintHelp()
                 "  --screenshot FILE     write one PNG and exit\n"
                 "  --record DIR          write the fly-through as numbered PNGs at 60 fps\n"
                 "  --drift x,z,yaw       with --record and --camera: move this far per frame\n"
+                "  --path FILE           with --record: one line per frame, x y z yaw pitch fov hour\n"
                 "  --frames N            frames before the screenshot, or to record\n"
                 "  --ui                  include the panel in captures\n"
                 "  --bench N             time N frames without v-sync and exit\n"
@@ -90,6 +92,8 @@ inline bool ParseOptions(const std::vector<std::string>& args, AppOptions& out)
             out.screenshot = value;
         else if (value && name == "--record")
             out.record = value;
+        else if (value && name == "--path")
+            out.path = value;
         else if (value && name == "--open")
             out.open = value;
         else if (value && name == "--quality")

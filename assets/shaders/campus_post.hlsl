@@ -22,6 +22,12 @@ cbuffer FrameCB : register(b5)
     float4 gSH[9];
     float4 gLampPos[24];
     float4 gLampRgb[24];
+    float4 gStars;
+    float4 gCars[32];
+    float4 gCarCount;
+    float4 gOutput;   // size of the finished picture, laid out like gScreen
+    float4 gJitter;   // xy camera offset in pixels, z texture level bias, w gScreen / gOutput
+    row_major float4x4 gMirrorViewProj; // the camera when the mirror was last drawn
 };
 
 cbuffer PassCB : register(b6)
@@ -339,7 +345,7 @@ static float3 Expand(float3 c) { return c / max(1.0f - Luminance(c), 0.0001f); }
 // plain bilinear blurs anything that creeps by less than a pixel.
 static float3 SharpHistory(float2 uv)
 {
-    float2 at = uv * gScreen.xy;
+    float2 at = uv * gOutput.xy;
     float2 centre = floor(at - 0.5f) + 0.5f;
     float2 f = at - centre;
     float2 w0 = f * (-0.5f + f * (1.0f - 0.5f * f));
@@ -347,9 +353,9 @@ static float3 SharpHistory(float2 uv)
     float2 w2 = f * (0.5f + f * (2.0f - 1.5f * f));
     float2 w3 = f * f * (-0.5f + 0.5f * f);
     float2 w12 = w1 + w2;
-    float2 p0 = (centre - 1.0f) * gScreen.zw;
-    float2 p12 = (centre + w2 / w12) * gScreen.zw;
-    float2 p3 = (centre + 2.0f) * gScreen.zw;
+    float2 p0 = (centre - 1.0f) * gOutput.zw;
+    float2 p12 = (centre + w2 / w12) * gOutput.zw;
+    float2 p3 = (centre + 2.0f) * gOutput.zw;
     float4 sum = float4(gThird.SampleLevel(gLinearSampler, float2(p12.x, p0.y), 0.0f).rgb, 1.0f) * (w12.x * w0.y)
                + float4(gThird.SampleLevel(gLinearSampler, float2(p0.x, p12.y), 0.0f).rgb, 1.0f) * (w0.x * w12.y)
                + float4(gThird.SampleLevel(gLinearSampler, p12, 0.0f).rgb, 1.0f) * (w12.x * w12.y)
@@ -360,42 +366,58 @@ static float3 SharpHistory(float2 uv)
 
 float4 PSTaa(FSOut i) : SV_TARGET
 {
+    // The scene is drawn smaller than the finished picture and from a slightly different
+    // place each frame. Every output pixel takes the drawn samples around it, weighted by
+    // how close each one fell, and the history fills in the detail between them.
     float2 texel = gScreen.zw;
-    float3 current = Compress(gInput.SampleLevel(gPointSampler, i.uv, 0.0f).rgb);
-    if (gPost.z < 0.5f) return float4(Expand(current), 1.0f);
-
-    float3 lo = current;
-    float3 hi = current;
+    float2 at = i.uv * gScreen.xy + gJitter.xy;
+    float2 centre = floor(at) + 0.5f;
+    float2 off = centre - at;
+    float2 here = centre * texel;
+    float3 lo = float3(1000.0f, 1000.0f, 1000.0f);
+    float3 hi = float3(0.0f, 0.0f, 0.0f);
     float3 mean = float3(0.0f, 0.0f, 0.0f);
     float3 square = float3(0.0f, 0.0f, 0.0f);
-    float nearest = DepthAt(i.uv);
+    float3 current = float3(0.0f, 0.0f, 0.0f);
+    float total = 0.0f;
+    float nearest = 1.0f;
     for (int y = -1; y <= 1; ++y)
         for (int x = -1; x <= 1; ++x)
         {
-            float2 q = i.uv + float2((float)x, (float)y) * texel;
+            float2 step0 = float2((float)x, (float)y);
+            float2 q = here + step0 * texel;
             float3 c = Compress(gInput.SampleLevel(gPointSampler, q, 0.0f).rgb);
+            float2 d = off + step0;
+            float w = exp(-2.6f * dot(d, d));
+            current += c * w;
+            total += w;
             lo = min(lo, c);
             hi = max(hi, c);
             mean += c;
             square += c * c;
             nearest = min(nearest, DepthAt(q));
         }
+    current = current / total;
+    if (gPost.z < 0.5f) return float4(Expand(current), 1.0f);
     mean = mean / 9.0f;
     float3 deviation = sqrt(max(square / 9.0f - mean * mean, float3(0.0f, 0.0f, 0.0f)));
+    // One when a sample fell right on this pixel, small when all of them missed it.
+    float2 miss = off / gJitter.w;
+    float hit = gJitter.w > 0.99f ? 1.0f : 0.12f + 1.6f * exp(-1.4f * dot(miss, miss));
 
     // Depth gives where the camera moved a pixel from; leaves in the wind add their own.
-    float3 world = WorldAt(i.uv, min(nearest, 0.99999f));
+    float3 world = WorldAt(at * texel, min(nearest, 0.99999f));
     float4 now = mul(float4(world, 1.0f), gCurViewProj);
     float4 before = mul(float4(world, 1.0f), gPrevViewProj);
     float2 motion = (now.xy / now.w - before.xy / before.w) * float2(0.5f, -0.5f);
-    float2 leaf = gMoved.SampleLevel(gPointSampler, i.uv, 0.0f);
+    float2 leaf = gMoved.SampleLevel(gPointSampler, here, 0.0f);
     motion += leaf;
     float2 from = i.uv - motion;
     if (before.w <= 0.0f || from.x < 0.0f || from.x > 1.0f || from.y < 0.0f || from.y > 1.0f) return float4(Expand(current), 1.0f);
 
-    float stirred = length((abs(leaf) + abs(gMoved.SampleLevel(gPointSampler, i.uv + texel * 2.0f, 0.0f))
-                            + abs(gMoved.SampleLevel(gPointSampler, i.uv - texel * 2.0f, 0.0f))) * gScreen.xy);
-    float moving = saturate(length((motion - leaf) * gScreen.xy) * 0.5f + stirred);
+    float stirred = length((abs(leaf) + abs(gMoved.SampleLevel(gPointSampler, here + texel * 2.0f, 0.0f))
+                            + abs(gMoved.SampleLevel(gPointSampler, here - texel * 2.0f, 0.0f))) * gOutput.xy);
+    float moving = saturate(length((motion - leaf) * gOutput.xy) * 0.5f + stirred);
     // Alpha remembers how far away each pixel was, negated where the pixel was on the
     // move. Something much nearer there last frame has gone (a post passed close by),
     // and so has a moving thing where this pixel is still: a car stands barely above
@@ -403,16 +425,16 @@ float4 PSTaa(FSOut i) : SV_TARGET
     // Taken over the neighbours too: the pixels right beside a moving thing still
     // have it in their clamp, so they must be cleaned again once it has gone.
     float2 beside = abs(leaf)
-                  + abs(gMoved.SampleLevel(gPointSampler, i.uv + texel * float2(1.0f, 1.0f), 0.0f))
-                  + abs(gMoved.SampleLevel(gPointSampler, i.uv + texel * float2(-1.0f, 1.0f), 0.0f))
-                  + abs(gMoved.SampleLevel(gPointSampler, i.uv + texel * float2(1.0f, -1.0f), 0.0f))
-                  + abs(gMoved.SampleLevel(gPointSampler, i.uv + texel * float2(-1.0f, -1.0f), 0.0f));
-    float mover = step(0.35f, length(beside * gScreen.xy));
+                  + abs(gMoved.SampleLevel(gPointSampler, here + texel * float2(1.0f, 1.0f), 0.0f))
+                  + abs(gMoved.SampleLevel(gPointSampler, here + texel * float2(-1.0f, 1.0f), 0.0f))
+                  + abs(gMoved.SampleLevel(gPointSampler, here + texel * float2(1.0f, -1.0f), 0.0f))
+                  + abs(gMoved.SampleLevel(gPointSampler, here + texel * float2(-1.0f, -1.0f), 0.0f));
+    float mover = step(0.35f, length(beside * gOutput.xy));
     float was = gThird.SampleLevel(gPointSampler, from, 0.0f).a;
     // Clamping is not enough: a red car clamped to grey road still comes out pink.
     float gone = max(step(abs(was) * 1.3f + 0.6f, before.w), step(was, 0.0f) * (1.0f - mover));
     moving = max(moving, gone);
-    float3 history = Compress(stirred > 0.02f ? SharpHistory(from) : gThird.SampleLevel(gLinearSampler, from, 0.0f).rgb);
+    float3 history = Compress(length(motion * gOutput.xy) > 0.01f ? SharpHistory(from) : gThird.SampleLevel(gLinearSampler, from, 0.0f).rgb);
     // Jitter moves thin detail in and out of the neighbourhood, so a still picture
     // that clamps tightly blinks. Trust history more the less the pixel moves.
     float spread = lerp(5.0f, 1.0f, moving);
@@ -420,8 +442,8 @@ float4 PSTaa(FSOut i) : SV_TARGET
     float3 high3 = mean + deviation * spread;
     history = clamp(history, lerp(low3, max(lo, low3), moving), lerp(high3, min(hi, high3), moving));
     history = lerp(history, mean, gone); // nothing to remember: start again
-    float3 result = lerp(history, current, lerp(0.05f, 0.16f, moving));
-    return float4(Expand(result), min(now.w, 60000.0f) * (1.0f - 2.0f * mover));
+    float3 result = lerp(history, current, saturate(lerp(0.05f, 0.16f, moving) * hit));
+    return float4(Expand(max(result, float3(0.0f, 0.0f, 0.0f))), min(now.w, 60000.0f) * (1.0f - 2.0f * mover));
 }
 
 // ---- bloom -------------------------------------------------------------------
@@ -521,18 +543,20 @@ float4 PSFinal(FSOut i) : SV_TARGET
     {
         // Temporal filtering softens slightly; put the local contrast back.
         float3 around = float3(0.0f, 0.0f, 0.0f);
-        around += Filmic((gInput.SampleLevel(gPointSampler, i.uv + float2(gScreen.z, 0.0f), 0.0f).rgb + bloom) * exposure);
-        around += Filmic((gInput.SampleLevel(gPointSampler, i.uv - float2(gScreen.z, 0.0f), 0.0f).rgb + bloom) * exposure);
-        around += Filmic((gInput.SampleLevel(gPointSampler, i.uv + float2(0.0f, gScreen.w), 0.0f).rgb + bloom) * exposure);
-        around += Filmic((gInput.SampleLevel(gPointSampler, i.uv - float2(0.0f, gScreen.w), 0.0f).rgb + bloom) * exposure);
-        c = saturate(c + (c - around * 0.25f) * 0.32f);
+        around += Filmic((gInput.SampleLevel(gPointSampler, i.uv + float2(gOutput.z, 0.0f), 0.0f).rgb + bloom) * exposure);
+        around += Filmic((gInput.SampleLevel(gPointSampler, i.uv - float2(gOutput.z, 0.0f), 0.0f).rgb + bloom) * exposure);
+        around += Filmic((gInput.SampleLevel(gPointSampler, i.uv + float2(0.0f, gOutput.w), 0.0f).rgb + bloom) * exposure);
+        around += Filmic((gInput.SampleLevel(gPointSampler, i.uv - float2(0.0f, gOutput.w), 0.0f).rgb + bloom) * exposure);
+        c = saturate(c + clamp((c - around * 0.25f) * (0.35f + 0.45f * saturate(gJitter.w < 0.999f ? 1.0f : 0.0f)), -0.12f, 0.12f));
     }
     c = c + flare * (float3(1.0f, 1.0f, 1.0f) - c); // screened on, never clipping
     // Gentle saturation and vignette.
     float grey = Luminance(c);
-    c = saturate(lerp(float3(grey, grey, grey), c, 1.08f));
+    c = saturate(lerp(float3(grey, grey, grey), c, 1.10f));
+    // A little more depth in the darks, as a camera's own curve gives.
+    c = lerp(c, c * c * (3.0f - 2.0f * c), 0.08f);
     float2 q = i.uv - 0.5f;
-    c *= 1.0f - 0.22f * pow(saturate(dot(q, q) * 2.0f), 1.6f);
+    c *= 1.0f - 0.10f * pow(saturate(dot(q, q) * 2.0f), 1.6f);
     // Dither in display space to hide banding in the sky.
     float3 display = pow(c, float3(1.0f, 1.0f, 1.0f) / 2.2f);
     display += (Jitter(i.pos.xy) - 0.5f) / 255.0f;

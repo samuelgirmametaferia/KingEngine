@@ -49,6 +49,9 @@ public:
         ID3D11Buffer* vb = nullptr;
         ID3D11Buffer* ib = nullptr;
         ID3D11Buffer* cardVb = nullptr; // set for cutout meshes
+        ID3D11Buffer* place = nullptr;  // set for merged meshes: their one instance, and 32 bit indices
+        ID3D11Buffer* wideIb = nullptr; // 32 bit indices of a coarser version, used instead of ib
+        uint32_t firstIndex = 0;
         uint32_t indexCount = 0;
         uint32_t vertexCount = 0;
         uint32_t startInstance = 0;

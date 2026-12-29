@@ -27,6 +27,8 @@
 #endif
 
 #include <filesystem>
+#include <fstream>
+#include <sstream>
 
 #include <algorithm>
 #include <cstdio>
@@ -228,12 +230,13 @@ static double FindPerfMs(const std::vector<king::perf::PerfAnalyzer::Sample>& sa
     return gpu ? -1.0 : 0.0;
 }
 
-static void SetYawPitch(king::Camera& camera, float yaw, float pitch)
+static void SetYawPitch(king::Camera& camera, float yaw, float pitch, float roll = 0.0f)
 {
     using namespace DirectX;
     const XMVECTOR qPitch = XMQuaternionRotationAxis(XMVectorSet(1, 0, 0, 0), pitch);
     const XMVECTOR qYaw = XMQuaternionRotationAxis(XMVectorSet(0, 1, 0, 0), yaw);
-    camera.SetOrientation(king::dx::StoreFloat4(XMQuaternionMultiply(qPitch, qYaw)));
+    const XMVECTOR qRoll = XMQuaternionRotationAxis(XMVectorSet(0, 0, 1, 0), roll);
+    camera.SetOrientation(king::dx::StoreFloat4(XMQuaternionMultiply(qRoll, XMQuaternionMultiply(qPitch, qYaw))));
 }
 
 static bool MouseCaptured(const king::Window& window)
@@ -363,8 +366,11 @@ static int RunApp(const king::demo::AppOptions& options, HINSTANCE hInstance, in
     sceneOptions.quality = options.quality;
     sceneOptions.off = options.off;
 
-    for (const char* name : { "campus", "spheres" })
+    for (const char* name : { "campus", "spheres", "room-mit", "room-bye" })
     {
+        // The rooms take a few seconds to light, so they load only when asked for.
+        if (std::string(name).rfind("room", 0) == 0 && king::demo::kShots[shot].world != std::string(name))
+            continue;
         World world{ name, king::demo::CreateScene(name, sceneOptions), std::make_unique<king::Scene>() };
         if (!world.demo)
             continue; // not part of this build
@@ -434,11 +440,16 @@ static int RunApp(const king::demo::AppOptions& options, HINSTANCE hInstance, in
             const float toRadians = 3.14159265f / 180.0f;
             t->position = given ? options.cameraPosition : king::Float3{ s.x, s.y, s.z };
             camera->SetPosition(t->position);
+            king::PerspectiveParams lens = camera->Perspective();
+            lens.verticalFovRadians = s.fov * toRadians;
+            lens.shiftX = s.shiftX;
+            lens.shiftY = s.shiftY;
+            camera->SetPerspective(lens);
             SetYawPitch(*camera, given ? options.cameraYaw : s.yaw * toRadians, given ? options.cameraPitch : s.pitch * toRadians);
         }
         // An hour from the environment wins over the starting shot's.
         const bool keepHour = withCommandLineCamera && std::getenv("KING_CAMPUS_HOUR") != nullptr;
-        worlds[current].demo->ApplyShot(*worlds[current].scene, keepHour ? -1.0f : s.hour, s.fly, s.place || given);
+        worlds[current].demo->ApplyShot(*worlds[current].scene, keepHour ? -1.0f : s.hour, s.fly, s.place || given, s.real);
         syncLook();
         windowTitle = std::string("KingEngine - ") + s.label;
         window.SetTitle(std::wstring(windowTitle.begin(), windowTitle.end()));
@@ -499,6 +510,30 @@ static int RunApp(const king::demo::AppOptions& options, HINSTANCE hInstance, in
             recordFrames = king::demo::kShots[shot].fly && length > 0.0f ? (uint32_t)(length * 60.0f) : 600u;
         std::error_code error;
         std::filesystem::create_directories(options.record, error);
+    }
+
+    struct PathFrame { float x, y, z, yaw, pitch, fov, hour, roll; };
+    std::vector<PathFrame> cameraPath;
+    if (recording && !options.path.empty())
+    {
+        std::ifstream file(options.path);
+        for (std::string text; std::getline(file, text);)
+        {
+            // The last number, how far the camera leans, may be left out.
+            PathFrame f{};
+            std::istringstream line(text);
+            if (!(line >> f.x >> f.y >> f.z >> f.yaw >> f.pitch >> f.fov >> f.hour))
+                continue;
+            line >> f.roll;
+            cameraPath.push_back(f);
+        }
+        if (cameraPath.empty())
+        {
+            std::printf("no camera path in %s\n", options.path.c_str());
+            return 1;
+        }
+        if (options.frames == 0)
+            recordFrames = (uint32_t)cameraPath.size();
     }
 
     king::Frustum frustum{};
@@ -647,6 +682,28 @@ static int RunApp(const king::demo::AppOptions& options, HINSTANCE hInstance, in
         king::demo::DemoScene* demo = worlds[current].demo.get();
         demo->Update(scene, sceneSeconds);
         syncLook();
+        // A recording can follow a camera path with its own lens and time of day.
+        if (recording && !cameraPath.empty())
+        {
+            const size_t n = frameIndex > kRecordWarmup ? frameIndex - kRecordWarmup - 1u : 0u;
+            const PathFrame& at = cameraPath[std::min(n, cameraPath.size() - 1)];
+            king::Camera* c = nullptr;
+            king::Transform* ct = nullptr;
+            if (primaryCamera(&c, &ct))
+            {
+                const float toRadians = 3.14159265f / 180.0f;
+                ct->position = king::Float3{ at.x, at.y, at.z };
+                c->SetPosition(ct->position);
+                king::PerspectiveParams lens = c->Perspective();
+                lens.verticalFovRadians = at.fov * toRadians;
+                lens.shiftX = lens.shiftY = 0.0f;
+                c->SetPerspective(lens);
+                SetYawPitch(*c, at.yaw * toRadians, at.pitch * toRadians, at.roll * toRadians);
+            }
+            if (at.hour >= 0.0f)
+                demo->ApplyShot(scene, at.hour, false, true, king::demo::kShots[shot].real);
+        }
+
         // A recording can move steadily instead, to check for flicker under motion.
         if (recording && options.drift)
         {
@@ -822,19 +879,31 @@ static int RunApp(const king::demo::AppOptions& options, HINSTANCE hInstance, in
             overlay.Text("KingEngine");
             char line[64];
             const double frameMs = time.Fps() > 0.0 ? 1000.0 / time.Fps() : 0.0;
-            if (frameMs > 0.0)
+            if (frameMs > 0.0 && !recording) // a recording runs slower than real time
                 std::snprintf(line, sizeof(line), "%.1f ms  %.0f fps  %ux%u", frameMs, time.Fps(), device.BackBufferWidth(), device.BackBufferHeight());
             else
                 std::snprintf(line, sizeof(line), "%ux%u", device.BackBufferWidth(), device.BackBufferHeight());
             overlay.Text(line);
 
             overlay.Heading("Scenes");
+            // Only the shots whose world is loaded.
             const char* labels[king::demo::kShotCount];
+            int shown[king::demo::kShotCount], count = 0, current = -1;
             for (int i = 0; i < king::demo::kShotCount; ++i)
-                labels[i] = king::demo::kShots[i].label;
-            const int picked = overlay.Choice(labels, king::demo::kShotCount, pendingShot >= 0 ? pendingShot : shot, 2);
+            {
+                bool loaded = false;
+                for (const World& w : worlds)
+                    loaded = loaded || w.name == king::demo::kShots[i].world;
+                if (!loaded && std::string(king::demo::kShots[i].world).rfind("room", 0) == 0)
+                    continue;
+                if (i == (pendingShot >= 0 ? pendingShot : shot))
+                    current = count;
+                shown[count] = i;
+                labels[count++] = king::demo::kShots[i].label;
+            }
+            const int picked = overlay.Choice(labels, count, current, 2);
             if (picked >= 0)
-                requestShot(picked);
+                requestShot(shown[picked]);
 
             demo->BuildUi(scene, overlay);
 

@@ -307,6 +307,14 @@ bool CreateGLContext(HWND)
         return false;
     }
     emscripten_webgl_enable_extension(gState.context, "OES_texture_float_linear");
+    // Per triangle values here are the same at all three corners, so either rule for
+    // choosing one will do. The WebGL default makes Chrome on macOS rewrite the index
+    // list of every draw.
+    EM_ASM({
+        const gl = GL.currentContext ? GL.currentContext.GLctx : GL.getContext($0).GLctx;
+        const rule = gl.getExtension('WEBGL_provoking_vertex');
+        if (rule) rule.provokingVertexWEBGL(rule.FIRST_VERTEX_CONVENTION_WEBGL);
+    }, gState.context);
     emscripten_webgl_enable_extension(gState.context, "EXT_texture_filter_anisotropic");
     return true;
 }

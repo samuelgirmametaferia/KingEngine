@@ -7,6 +7,7 @@
 #include <d3d11_1.h>
 
 #include "d3d_objects.h"
+#include "../gpu_kind.h"
 #include "../surface.h"
 
 #include <algorithm>
@@ -100,8 +101,13 @@ void Attach(GLenum point, const Attachment& a)
         glFramebufferTexture2D(GL_FRAMEBUFFER, point, GL_TEXTURE_2D, a.texture, a.level);
 }
 
+// Set by everything that touches GL state other than vertex and index buffers. While it
+// is clear, a draw only needs its vertices bound.
+bool gStateDirty = true;
+
 void BindFramebuffer(const FramebufferKey& key)
 {
+    gStateDirty = true;
     auto it = gFramebuffers.find(key);
     if (it != gFramebuffers.end())
     {
@@ -223,6 +229,7 @@ const Program& GetProgram(const ShaderEntry* vs, const ShaderEntry* ps)
         CompileStage(GL_FRAGMENT_SHADER, ps ? ps->glsl : kDepthOnly, ps ? ps->entry : "depth only"),
         label.c_str());
     glUseProgram(program.name);
+    gStateDirty = true;
 
     const ShaderEntry* stages[2] = { vs, ps };
     for (int stage = 0; stage < 2; ++stage)
@@ -521,6 +528,7 @@ public:
             return;
         }
         const UINT dstLevel = dstSubresource % to->levels;
+        gStateDirty = true;
         glBindTexture(GL_TEXTURE_2D, to->name);
         glCopyTexSubImage2D(GL_TEXTURE_2D, dstLevel, x, y, sx, sy, width, height);
     }
@@ -529,6 +537,7 @@ public:
     {
         if (auto* v = static_cast<ShaderResourceView*>(view))
         {
+            gStateDirty = true;
             glBindTexture(v->texture->target, v->texture->name);
             glGenerateMipmap(v->texture->target);
         }
@@ -567,6 +576,7 @@ public:
 
     void ClearState() override
     {
+        gStateDirty = true;
         OMSetRenderTargets(0, nullptr, nullptr);
         mBlend = nullptr;
         mDepthState = nullptr;
@@ -589,26 +599,38 @@ public:
                 slot = nullptr;
         }
     }
-    void Flush() override { glFlush(); }
+    void Flush() override
+    {
+        // KING_PASS_TIMES=1 waits for the GPU at every mark, to time each pass alone.
+        static const bool wait = std::getenv("KING_PASS_TIMES") != nullptr;
+        wait ? glFinish() : glFlush();
+    }
 
     void OMSetRenderTargets(UINT count, ID3D11RenderTargetView* const* rtvs, ID3D11DepthStencilView* dsv) override
     {
+        gStateDirty = true;
         for (UINT i = 0; i < kTargetSlots; ++i)
             mTargets[i] = (i < count && rtvs) ? static_cast<RenderTargetView*>(rtvs[i]) : nullptr;
         mDepth = static_cast<DepthStencilView*>(dsv);
     }
-    void OMSetBlendState(ID3D11BlendState* state, const FLOAT[4], UINT) override { mBlend = static_cast<BlendState*>(state); }
-    void OMSetDepthStencilState(ID3D11DepthStencilState* state, UINT) override { mDepthState = static_cast<DepthStencilState*>(state); }
-    void RSSetState(ID3D11RasterizerState* state) override { mRaster = static_cast<RasterizerState*>(state); }
+    void OMSetBlendState(ID3D11BlendState* state, const FLOAT[4], UINT) override { Assign(mBlend, static_cast<BlendState*>(state)); }
+    void OMSetDepthStencilState(ID3D11DepthStencilState* state, UINT) override { Assign(mDepthState, static_cast<DepthStencilState*>(state)); }
+    void RSSetState(ID3D11RasterizerState* state) override { Assign(mRaster, static_cast<RasterizerState*>(state)); }
     void RSSetScissorRects(UINT count, const D3D11_RECT* rects) override
     {
         if (count && rects)
+        {
+            gStateDirty = true;
             mScissor = rects[0];
+        }
     }
     void RSSetViewports(UINT count, const D3D11_VIEWPORT* viewports) override
     {
         if (count && viewports)
+        {
+            gStateDirty = true;
             mViewport = viewports[0];
+        }
     }
     void IASetInputLayout(ID3D11InputLayout* layout) override { mLayout = static_cast<InputLayout*>(layout); }
     void IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY topology) override { mTopology = topology; }
@@ -627,8 +649,8 @@ public:
         mIndexFormat = format;
         mIndexOffset = offset;
     }
-    void VSSetShader(ID3D11VertexShader* shader, ID3D11ClassInstance* const*, UINT) override { mVS = static_cast<VertexShader*>(shader); }
-    void PSSetShader(ID3D11PixelShader* shader, ID3D11ClassInstance* const*, UINT) override { mPS = static_cast<PixelShader*>(shader); }
+    void VSSetShader(ID3D11VertexShader* shader, ID3D11ClassInstance* const*, UINT) override { Assign(mVS, static_cast<VertexShader*>(shader)); }
+    void PSSetShader(ID3D11PixelShader* shader, ID3D11ClassInstance* const*, UINT) override { Assign(mPS, static_cast<PixelShader*>(shader)); }
 
     void VSSetConstantBuffers(UINT start, UINT count, ID3D11Buffer* const* b) override { Set<Buffer>(mStage[0].constants, start, count, b); }
     void PSSetConstantBuffers(UINT start, UINT count, ID3D11Buffer* const* b) override { Set<Buffer>(mStage[1].constants, start, count, b); }
@@ -699,11 +721,20 @@ private:
         Ref<SamplerState> samplers[kSamplerSlots];
     };
 
+    template <class T>
+    static void Assign(Ref<T>& slot, T* value)
+    {
+        if (slot.get() == value)
+            return;
+        slot = value;
+        gStateDirty = true;
+    }
+
     template <class T, class Interface, size_t N>
     static void Set(Ref<T> (&slots)[N], UINT start, UINT count, Interface* const* values)
     {
         for (UINT i = 0; i < count && start + i < N; ++i)
-            slots[start + i] = values ? static_cast<T*>(values[i]) : nullptr;
+            Assign(slots[start + i], values ? static_cast<T*>(values[i]) : nullptr);
     }
 
     GLenum Mode() const
@@ -749,6 +780,11 @@ private:
     {
         if (!mVS)
             return false;
+        if (!gStateDirty)
+        {
+            BindVertices(startInstance, baseVertex);
+            return true;
+        }
         const Program& program = GetProgram(mVS->entry, mPS ? mPS->entry : nullptr);
 
         FramebufferKey key;
@@ -779,6 +815,7 @@ private:
         }
         BindTextures(program);
         BindVertices(startInstance, baseVertex);
+        gStateDirty = false;
         return true;
     }
 
@@ -1029,6 +1066,7 @@ public:
         int width = 0, height = 0;
         king::platform::DrawableSize(mWindow, &width, &height);
 
+        gStateDirty = true;
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
 #if !KING_GLES
         glDisable(GL_FRAMEBUFFER_SRGB);
@@ -1295,6 +1333,7 @@ void UploadTexels(const Texture& t, int level, int layer, const void* data, UINT
 {
     const GLsizei width = std::max(1u, t.desc.Width >> level);
     const GLsizei height = std::max(1u, t.desc.Height >> level);
+    gStateDirty = true;
     glBindTexture(t.target, t.name);
     glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
     glPixelStorei(GL_UNPACK_ROW_LENGTH, rowPitch ? rowPitch / t.format.bytes : 0);
@@ -1315,6 +1354,7 @@ void AllocateStorage(Texture& t, const D3D11_SUBRESOURCE_DATA* init)
         glDeleteTextures(1, &t.name);
     }
     glGenTextures(1, &t.name);
+    gStateDirty = true;
     glBindTexture(t.target, t.name);
     for (int level = 0; level < t.levels; ++level)
     {
@@ -1380,12 +1420,14 @@ Texture::~Texture()
     if (name)
     {
         ForgetFramebuffers(name);
+        gStateDirty = true;
         glDeleteTextures(1, &name);
     }
 }
 
 Buffer::~Buffer()
 {
+    gStateDirty = true;
     if (name)
         glDeleteBuffers(1, &name);
 }
@@ -1396,6 +1438,25 @@ SamplerState::~SamplerState()
         for (GLuint name : row)
             if (name)
                 glDeleteSamplers(1, &name);
+}
+
+bool NeedsDepthFirst()
+{
+    static const bool needs = []
+    {
+        const char* name = reinterpret_cast<const char*>(glGetString(GL_RENDERER));
+#if KING_GLES
+        // Browsers name the real GPU under WEBGL_debug_renderer_info.
+        if (const char* real = reinterpret_cast<const char*>(glGetString(0x9246)))
+            name = real;
+#endif
+        const std::string gpu = name ? name : "";
+        for (const char* tiled : { "Apple", "Adreno", "Mali", "PowerVR" })
+            if (gpu.find(tiled) != std::string::npos)
+                return false;
+        return true;
+    }();
+    return needs;
 }
 
 } // namespace king::gfx

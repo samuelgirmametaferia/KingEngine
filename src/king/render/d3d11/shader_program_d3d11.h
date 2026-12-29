@@ -35,6 +35,8 @@ public:
     ID3D11PixelShader* PS() const { return mPS; }
     ID3D11PixelShader* PSMrt() const { return mPSMrt; }
     ID3D11InputLayout* InputLayout() const { return mInputLayout; }
+    // For merged meshes: the surface of each vertex comes from slot 2 instead of the instance.
+    ID3D11InputLayout* MergedLayout() const { return mMergedLayout; }
 
     bool HasMrtVariant() const { return mPSMrt != nullptr; }
 
@@ -43,6 +45,7 @@ private:
     ID3D11PixelShader* mPS = nullptr;
     ID3D11PixelShader* mPSMrt = nullptr;
     ID3D11InputLayout* mInputLayout = nullptr;
+    ID3D11InputLayout* mMergedLayout = nullptr;
 };
 
 } // namespace king::render::d3d11

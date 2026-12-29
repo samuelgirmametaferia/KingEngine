@@ -57,7 +57,7 @@ public:
 
     // Switches to a shot's time of day and camera behaviour. The app has already
     // moved the camera if the shot places it; `hold` keeps it where it was put.
-    virtual void ApplyShot(Scene&, float /*hour*/, bool /*fly*/, bool /*hold*/) {}
+    virtual void ApplyShot(Scene&, float /*hour*/, bool /*fly*/, bool /*hold*/, bool /*real*/) {}
 
     // Adds this scene's controls to the overlay.
     virtual void BuildUi(Scene&, ui::Overlay&) {}

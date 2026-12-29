@@ -57,6 +57,10 @@ struct MeshRenderer
     // Shadow participation.
     bool castsShadows = true;
     bool receivesShadows = true;
+
+    // Set on objects that move or swap meshes, so that the renderer leaves them out of
+    // the buffers it merges still objects into.
+    bool changes = false;
 };
 
 struct CameraComponent

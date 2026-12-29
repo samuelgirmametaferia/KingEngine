@@ -1,5 +1,6 @@
 #include "model.h"
 
+#include <type_traits>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -13,9 +14,28 @@ bool LoadModel(const std::string& path, Model& out)
     FILE* f = std::fopen(path.c_str(), "rb");
     if (!f) return false;
     auto read = [&](void* to, size_t size) { return std::fread(to, 1, size, f) == size; };
+    // Each column is stored as steps from the value before, low bytes ahead of high
+    // bytes (see packed() in tools/convert_model.py).
+    std::vector<uint8_t> raw;
+    auto unpack = [&](auto& to, size_t columns) {
+        const size_t size = sizeof(to[0]), total = to.size(), rows = columns ? total / columns : 0;
+        raw.resize(total * size);
+        if (!read(raw.data(), raw.size())) return false;
+        size_t i = 0;
+        for (size_t c = 0; c < columns; ++c)
+        {
+            uint32_t value = 0;
+            for (size_t r = 0; r < rows; ++r, ++i)
+            {
+                value += raw[i] + (size == 2 ? (uint32_t)raw[total + i] << 8 : 0u);
+                to[r * columns + c] = (std::remove_reference_t<decltype(to[0])>)value;
+            }
+        }
+        return true;
+    };
     char magic[4];
     uint32_t levels = 0;
-    bool ok = read(magic, 4) && std::memcmp(magic, "KMD1", 4) == 0 && read(&levels, 4) && levels > 0 && levels <= 8;
+    bool ok = read(magic, 4) && std::memcmp(magic, "KMD2", 4) == 0 && read(&levels, 4) && levels > 0 && levels <= 8;
     out.levels.clear();
     for (uint32_t l = 0; ok && l < levels; ++l)
     {
@@ -37,8 +57,7 @@ bool LoadModel(const std::string& path, Model& out)
             std::vector<int8_t> nrm((size_t)head.vertices * 3);
             // Limbs of the oaks carry bark coordinates the same way leaf cards carry theirs.
             std::vector<uint16_t> card(head.slot == kModelCard || head.slot == kModelTrunk ? (size_t)head.vertices * 4 : 0);
-            ok = read(pos.data(), pos.size() * 2) && read(nrm.data(), nrm.size()) && (card.empty() || read(card.data(), card.size() * 2)) &&
-                 read(idx.data(), idx.size() * 2);
+            ok = unpack(pos, 3) && unpack(nrm, 3) && (card.empty() || unpack(card, 4)) && unpack(idx, 1);
             if (!ok) break;
             ModelPart part;
             part.slot = (int)head.slot;
